@@ -4,6 +4,7 @@
   collect → notify_changes(정가 변동·급변 Slack) → check_failures(하나라도 실패하면 실행 실패).
   가격이 실제로 움직이는 출처(Verda 인스턴스, AWS·Nebius 스팟)는 1시간마다(--hourly), 나머지는 하루 1번.
 - gpu_fx_krw: 환율 수집 → 원화 환산 → Slack 하루 요약. 하루 1번 수집이 재시도까지 끝난 뒤인 14:00에 돈다.
+- gpu_krw_hourly: 원화 환산만 1시간마다(매시 50분). 14:00 뒤에 쌓인 1시간 수집 관측용.
 """
 import os
 from datetime import timedelta
@@ -89,3 +90,19 @@ with DAG(
     summary = notify_summary()
     collect_fx >> convert_krw >> summary
     [collect_fx, convert_krw, summary] >> check_failures()
+
+
+# 14:00 환산 뒤에 1시간 수집으로 쌓인 관측도 그날 환율이 있으면 바로 원화로 바꾼다.
+# 환율 수집은 하지 않는다(gpu_fx_krw 몫). 이미 환산한 행은 건너뛰어 여러 번 돌아도 된다.
+# 수집 DAG(매시 10·40분)와 겹치지 않게 50분에 돈다.
+with DAG(
+    dag_id="gpu_krw_hourly",
+    description="원화 환산 (1시간마다)",
+    schedule=schedule("50 * * * *"),
+    start_date=START,
+    catchup=False,
+    max_active_runs=1,
+    default_args={**DEFAULT_ARGS, **HOURLY_ARGS},
+    tags=["fx", "hourly"],
+):
+    CollectorOperator(task_id="convert_krw", command=["convert", "krw"])
