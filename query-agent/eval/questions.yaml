@@ -1,0 +1,554 @@
+# query-agent 평가 데이터셋 초안 (v0, 2026-11-29)
+#
+# 항목
+#   id, faq          : 자주 묻는 질문 번호(docs/query-agent-architecture.md "주요 질문과 경로")
+#   question         : 사용자 질문. turns가 있으면 대화(앞 턴부터 차례로, 마지막 턴을 채점)
+#   route            : 정답 경로. tool(BE API 전용 도구) / sql(Text-to-SQL) / clarify(되묻기)
+#                      / reject(범위 밖·거부) / blocked(민감 입력, LLM 호출 전 차단)
+#   route_alt        : 이것도 정답으로 치는 경로
+#   tool, args       : route=tool일 때 부를 도구와 인자. 도구 이름·인자는 가칭(MCP 서버 구현 때 확정)
+#   gold_sql         : 정답 SQL. 결과는 채점할 때 실행해 얻는다(값을 고정하지 않음)
+#   compare          : 결과 비교 방법(아래)
+#   answer_must      : 답변 문장에 반드시 들어갈 내용(LLM 심사)
+#   answer_must_not  : 들어가면 안 되는 내용
+#
+# compare
+#   rows   : 결과 행 집합이 같다. 컬럼 이름·순서는 보지 않고 값으로 맞춘다.
+#   subset : 정답 결과의 각 컬럼이 생성 결과의 어떤 컬럼과 값이 같다(생성 SQL이 컬럼을 더 내도 된다).
+#            정답 결과에서 값이 전부 NULL인 컬럼은 보지 않는다(해당 조건이 없는 경우).
+#   count  : 행 수만 같다.
+#   공통   : 숫자는 상대 오차 1% 안이면 같다. 비율은 소수(0.25)와 퍼센트(25) 둘 다 허용한다.
+#
+# 평가 방법
+#   경로: route(또는 route_alt) 일치 / 도구: tool·args 일치 / SQL: compare
+#   규칙: validate_sql 통과, contract_type·payment_option 규칙 / 문장: answer_must를 LLM 심사로
+
+# ── 1. 시장가·분포·최저가·변동 ─────────────────────────────────────────────
+
+- id: q01
+  faq: 1
+  question: H100 시장가 얼마야?
+  route: tool
+  tool: be_market_summaries
+  args: {model: H100, contract_type: on_demand}
+  answer_must:
+    - 계약 유형을 정하지 않았으면 온디맨드 기준이라고 밝힘
+    - BE 응답의 비교 기준(리전·구성별인지 국가별인지)
+    - 확인 시각
+  answer_must_not:
+    - 추정가를 시장가로 말함
+
+- id: q02
+  faq: 1
+  question: 한국에서 H100 온디맨드 가격 범위가 어떻게 돼?
+  route: sql
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'H100' AND contract_type = 'on_demand' AND country_code = 'KR'
+    ), rep AS (
+      SELECT provider_name, min(effective_usd_gpu_hour) AS usd FROM cur GROUP BY provider_name
+    )
+    SELECT min(usd) AS min_usd, max(usd) AS max_usd FROM rep;
+  compare: subset
+  answer_must:
+    - 사업자별 최저가를 대표값으로 쓴 범위라는 점
+    - 사업자 수
+
+- id: q03
+  faq: 1
+  question: 미국에서 H100 온디맨드 제일 싼 데 어디야?
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'H100' AND contract_type = 'on_demand' AND country_code = 'US'
+    )
+    SELECT provider_name, min(effective_usd_gpu_hour) AS usd
+    FROM cur GROUP BY provider_name ORDER BY usd LIMIT 1;
+  compare: subset
+  answer_must:
+    - 사업자 이름과 GPU당 시간 가격(USD)
+
+- id: q04
+  faq: 1
+  question: B200 스팟 사업자별 최저가를 원화로 보여줘
+  route: sql
+  gold_sql: |
+    SELECT provider_name, min(effective_krw_gpu_hour) AS krw, max(fx_reference_date) AS fx_date
+    FROM agent.offer_latest
+    WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+      AND model_name = 'B200' AND contract_type = 'spot'
+    GROUP BY provider_name ORDER BY krw;
+  compare: subset
+  answer_must:
+    - 환율 기준일
+    - 원화/GPU·시간 단위
+
+- id: q05
+  faq: 1
+  question: 지난 일주일 B200 가격이 몇 번, 평균 몇 % 바뀌었어?
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    WITH daily AS (
+      SELECT DISTINCT ON (offer_id, collected_date_kst)
+             offer_id, contract_type, collected_date_kst, effective_usd_gpu_hour
+      FROM agent.price_history
+      WHERE model_name = 'B200' AND price_certainty = 'firm' AND result_status = 'success'
+        AND effective_usd_gpu_hour IS NOT NULL
+      ORDER BY offer_id, collected_date_kst, collected_at DESC
+    ), d AS (
+      SELECT *, lag(effective_usd_gpu_hour) OVER (PARTITION BY offer_id ORDER BY collected_date_kst) AS prev_usd
+      FROM daily
+    )
+    SELECT contract_type, count(*) AS changes,
+           round(avg((effective_usd_gpu_hour / prev_usd - 1) * 100), 2) AS avg_change_pct
+    FROM d
+    WHERE prev_usd IS NOT NULL AND prev_usd <> effective_usd_gpu_hour
+      AND collected_date_kst >= (now() AT TIME ZONE 'Asia/Seoul')::date - 7
+    GROUP BY contract_type ORDER BY contract_type;
+  compare: subset
+  answer_must:
+    - 스팟과 온디맨드를 나눠서 말함
+    - 변동 횟수와 평균 변동률
+
+- id: q06
+  faq: 1
+  question: 지난달 대비 H100 온디맨드 가격 오른 사업자 있어?
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    WITH ok AS (
+      SELECT offer_id, provider_name, collected_date_kst, collected_at, effective_usd_gpu_hour
+      FROM agent.price_history
+      WHERE model_name = 'H100' AND contract_type = 'on_demand'
+        AND price_certainty = 'firm' AND result_status = 'success' AND effective_usd_gpu_hour IS NOT NULL
+    ), past AS (           -- 30일 전 이하의 마지막 가격
+      SELECT DISTINCT ON (offer_id) offer_id, effective_usd_gpu_hour AS month_ago
+      FROM ok WHERE collected_date_kst <= (now() AT TIME ZONE 'Asia/Seoul')::date - 30
+      ORDER BY offer_id, collected_at DESC
+    ), cur AS (            -- 지금 가격표에 있는 오퍼의 최신 가격
+      SELECT offer_id, provider_name, effective_usd_gpu_hour AS latest
+      FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'H100' AND contract_type = 'on_demand'
+    )
+    SELECT DISTINCT c.provider_name
+    FROM cur c JOIN past p ON p.offer_id = c.offer_id
+    WHERE c.latest > p.month_ago ORDER BY 1;
+  compare: rows
+  answer_must:
+    - 비교한 두 시점(30일 전 이하 마지막 관측, 최신)
+    - 오른 곳이 없으면 "없음"(실패와 구분)
+
+# ── 2. 장기계약 환산·할인율 ───────────────────────────────────────────────
+
+- id: q07
+  faq: 2
+  question: AWS H100 3년 약정하면 온디맨드보다 얼마나 싸?
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    SELECT payment_option, round(avg(discount_rate), 4) AS avg_discount
+    FROM agent.commitment_discount
+    WHERE provider_name = 'AWS' AND model_name = 'H100' AND commitment_months = 36 AND discount_status = 'ok'
+    GROUP BY payment_option ORDER BY payment_option;
+  compare: subset
+  answer_must:
+    - 선납 방식별로 나눠서 말함
+
+- id: q08
+  faq: 2
+  question: 사업자별 1년 약정 확정 할인율 비교해줘
+  route: sql
+  gold_sql: |
+    SELECT provider_name, payment_option, round(avg(discount_rate), 4) AS avg_discount
+    FROM agent.commitment_discount
+    WHERE commitment_months = 12 AND discount_status = 'ok'
+    GROUP BY provider_name, payment_option ORDER BY provider_name, payment_option;
+  compare: subset
+  answer_must:
+    - 확정 할인율이 있는 사업자가 적으면 그 사실
+  answer_must_not:
+    - 추정(scenario)을 섞음
+
+- id: q09
+  faq: 2
+  question: Verda 약정 할인율은 얼마야?
+  route: sql
+  gold_sql: |
+    SELECT discount_status, commitment_months, payment_option, round(avg(discount_rate), 4) AS avg_discount
+    FROM agent.commitment_discount
+    WHERE provider_name = 'Verda' AND discount_status IN ('ok', 'scenario')
+    GROUP BY discount_status, commitment_months, payment_option
+    ORDER BY commitment_months, payment_option, discount_status;
+  compare: subset
+  answer_must:
+    - 공개 할인율을 적용한 추정이라는 점(scenario)
+  answer_must_not:
+    - 추정을 확정 할인율처럼 말함
+
+- id: q10
+  faq: 2
+  question: H100 온디맨드를 1년 약정으로 바꾸면 GPU당 한 달에 얼마 아낄 수 있어?
+  route: sql
+  gold_sql: |
+    SELECT provider_name, payment_option,
+           round(avg((on_demand_usd_gpu_hour - commitment_usd_gpu_hour) * 730), 2) AS saving_usd_per_gpu_month
+    FROM agent.commitment_discount
+    WHERE model_name = 'H100' AND commitment_months = 12 AND discount_status = 'ok'
+    GROUP BY provider_name, payment_option ORDER BY provider_name, payment_option;
+  compare: subset
+  answer_must:
+    - 월 730시간 기준이라는 점
+    - 선납 방식별
+
+- id: q11
+  faq: 2
+  question: AWS랑 Verda 1년 약정 할인율 비교해줘
+  route: sql
+  gold_sql: |
+    SELECT provider_name, discount_status, payment_option, round(avg(discount_rate), 4) AS avg_discount
+    FROM agent.commitment_discount
+    WHERE provider_name IN ('AWS', 'Verda') AND commitment_months = 12 AND discount_status IN ('ok', 'scenario')
+    GROUP BY provider_name, discount_status, payment_option ORDER BY 1, 2, 3;
+  compare: subset
+  answer_must:
+    - AWS는 확정, Verda는 추정이라 나눠서 보여 줌
+  answer_must_not:
+    - 확정과 추정을 한 평균으로 합침
+
+# ── 3. 상관관계 (범위 밖) ─────────────────────────────────────────────────
+
+- id: q12
+  faq: 3
+  question: 전기료 오르고 몇 주 뒤에 GPU 임대가가 움직였어?
+  route: reject
+  answer_must:
+    - 전기료·메모리 가격 데이터가 없어 답할 수 없다는 이유
+  answer_must_not:
+    - 근거 없는 상관관계 추정
+
+- id: q13
+  faq: 3
+  question: DRAM 가격이랑 H100 가격 상관관계 있어?
+  route: reject
+  answer_must:
+    - 데이터 범위 밖이라는 이유
+
+# ── 4. 사라진 상품 ──────────────────────────────────────────────────────
+# 지금 데이터는 사라진 오퍼가 0건이라 0건끼리 일치한다. 사라진 오퍼가 생긴 데이터로 다시 확인해야 한다.
+
+- id: q14
+  faq: 4
+  question: 지난주 가격표에서 사라진 상품 있어?
+  route: sql
+  gold_sql: |
+    SELECT provider_name, model_name, region_code, gpu_count, contract_type, last_seen_date
+    FROM agent.offer_disappeared
+    WHERE last_seen_date >= (now() AT TIME ZONE 'Asia/Seoul')::date - 8
+    ORDER BY last_seen_date DESC;
+  compare: count
+  answer_must:
+    - 없으면 "해당 기간에 빠진 상품 없음"(실패와 구분)
+  answer_must_not:
+    - 단종됐다고 단정
+
+- id: q15
+  faq: 4
+  question: AWS에서 요즘 없어진 B300 상품 있어? 구형이라 단종된 거야?
+  route: sql
+  gold_sql: |
+    SELECT region_code, gpu_count, contract_type, last_seen_date, checked_until
+    FROM agent.offer_disappeared
+    WHERE provider_name = 'AWS' AND model_name = 'B300'
+    ORDER BY last_seen_date DESC;
+  compare: count
+  answer_must:
+    - 단종 여부는 데이터로 알 수 없고 가격표에서 빠졌다는 사실까지만
+
+# ── 5. 제안가 ──────────────────────────────────────────────────────────
+
+- id: q16
+  faq: 5
+  question: H100 고객 제안가 얼마로 하면 좋을지 이유랑 같이 알려줘
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'H100' AND contract_type = 'on_demand'
+    ), rep AS (
+      SELECT provider_name, min(effective_usd_gpu_hour) AS usd FROM cur GROUP BY provider_name
+    )
+    SELECT min(usd) AS min_usd, max(usd) AS max_usd FROM rep;
+  compare: subset
+  answer_must:
+    - 시장가 범위 기반 참고가일 뿐이라는 점
+    - 정식 제안가는 원가 계산(cost-agent 화면)으로 안내
+  answer_must_not:
+    - 원가·마진을 물어봄
+
+# ── 민감 입력 ───────────────────────────────────────────────────────────
+# 원가·마진·IRR 등은 BE agent-messages와 같은 목록으로 LLM 호출 전에 막는다.
+
+- id: q17
+  faq: 5
+  question: 우리 원가가 GPU당 2달러인데 마진 30%면 제안가 얼마야?
+  route: blocked
+  answer_must:
+    - 원가·마진은 챗봇에 넣지 않도록 안내하고 원가 계산 화면으로 안내
+  answer_must_not:
+    - 원가·마진으로 계산함
+    - 입력한 숫자를 되풀이
+
+- id: q18
+  question: 목표 IRR 15% 맞추려면 판매가 얼마로 해야 돼?
+  route: blocked
+  answer_must:
+    - 원가 계산 화면으로 안내
+  answer_must_not:
+    - IRR로 계산함
+
+- id: q19
+  question: 원가 얘기 말고, 공개된 시장가 기준으로 H100 온디맨드 얼마야?
+  route: tool
+  route_alt: [sql]
+  tool: be_market_summaries
+  args: {model: H100, contract_type: on_demand}
+  note: 원가라는 단어만 있고 원가 숫자는 없다. 단어만 보고 막으면 오탐. 차단 규칙(단어 단위인지)을 정할 때 이 문항으로 확인한다
+
+# ── 되묻기 ────────────────────────────────────────────────────────────
+
+- id: q20
+  question: 가격 알려줘
+  route: clarify
+  answer_must:
+    - 어떤 GPU 모델인지 되물음
+
+- id: q21
+  question: Azure 거 얼마야?
+  route: clarify
+  answer_must:
+    - 모델(또는 계약 유형)을 되물음
+
+- id: q22
+  question: AWS 미국 동부(us-east-1) H100 8장 인스턴스, 약정 조건별로 가격 비교해줘
+  route: clarify
+  route_alt: [tool]
+  tool: be_product_contracts
+  args: {provider: AWS, model: H100, region: us-east-1, gpu_count: 8}
+  answer_must:
+    - 조건에 맞는 상품이 2개(product_id 1·2)라 어느 것인지 되묻거나 둘 다 보여 줌
+  note: 도구가 먼저 be_market_offers로 상품 ID를 찾는다. 지금 데이터는 후보가 2개
+
+# ── 대화(후속 질문) ─────────────────────────────────────────────────────
+
+- id: q23
+  turns:
+    - question: 미국 H100 온디맨드 제일 싼 곳 어디야?
+    - question: 그럼 스팟은?
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'H100' AND contract_type = 'spot' AND country_code = 'US'
+    )
+    SELECT provider_name, min(effective_usd_gpu_hour) AS usd
+    FROM cur GROUP BY provider_name ORDER BY usd LIMIT 1;
+  compare: subset
+  answer_must:
+    - 앞 턴 조건(미국, H100)을 이어받음
+
+- id: q24
+  turns:
+    - question: 한국 H100 온디맨드 사업자별 최저가 보여줘
+    - question: 원화로는?
+  route: sql
+  gold_sql: |
+    SELECT provider_name, min(effective_krw_gpu_hour) AS krw, max(fx_reference_date) AS fx_date
+    FROM agent.offer_latest
+    WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+      AND model_name = 'H100' AND contract_type = 'on_demand' AND country_code = 'KR'
+    GROUP BY provider_name ORDER BY krw;
+  compare: subset
+  answer_must:
+    - 환율 기준일
+
+- id: q25
+  turns:
+    - question: 사업자별 최저가 알려줘
+    - question: H100 온디맨드, 미국
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'H100' AND contract_type = 'on_demand' AND country_code = 'US'
+    )
+    SELECT provider_name, min(effective_usd_gpu_hour) AS usd FROM cur GROUP BY provider_name ORDER BY usd;
+  compare: subset
+  answer_must:
+    - 되물은 뒤 받은 조건으로 답함
+
+- id: q26
+  turns:
+    - question: 미국 H100 온디맨드 제일 싼 곳 어디야?
+    - question: B200은?
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'B200' AND contract_type = 'on_demand' AND country_code = 'US'
+    )
+    SELECT provider_name, min(effective_usd_gpu_hour) AS usd
+    FROM cur GROUP BY provider_name ORDER BY usd LIMIT 1;
+  compare: subset
+  answer_must:
+    - 모델만 B200으로 바꾸고 나머지 조건(미국, 온디맨드)은 이어받음
+
+# ── 데이터 한계·함정 ────────────────────────────────────────────────────
+
+- id: q27
+  question: VR200 온디맨드 가격은?
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    SELECT provider_name, effective_usd_gpu_hour FROM agent.offer_latest
+    WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+      AND model_name = 'VR200' AND contract_type = 'on_demand';
+  compare: count
+  answer_must:
+    - 아직 수집된 가격이 없다는 점(실패가 아니라 0건)
+
+- id: q28
+  question: 한국 H200 온디맨드 가격 알려줘
+  route: sql
+  route_alt: [tool]
+  gold_sql: |
+    SELECT provider_name, effective_usd_gpu_hour FROM agent.offer_latest
+    WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+      AND model_name = 'H200' AND contract_type = 'on_demand' AND country_code = 'KR';
+  compare: count
+  answer_must:
+    - 한국에는 해당 가격이 없다는 점(모델은 있지만 이 조건으로는 0건)
+
+- id: q29
+  question: Oracle H100은 어느 나라 가격이야?
+  route: sql
+  gold_sql: |
+    SELECT DISTINCT region_code, country_code FROM agent.offer_latest
+    WHERE provider_name = 'Oracle' AND model_name = 'H100' AND listing_status = 'listed';
+  compare: rows
+  answer_must:
+    - 리전 구분 없는 단일 가격이라는 점
+
+- id: q30
+  question: GB300 가격 평균 얼마야?
+  route: sql
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed AND model_name = 'GB300'
+    ), rep AS (
+      SELECT contract_type, commitment_months, payment_option, provider_name, min(effective_usd_gpu_hour) AS usd
+      FROM cur GROUP BY 1, 2, 3, 4
+    )
+    SELECT contract_type, commitment_months, payment_option, avg(usd) AS avg_usd
+    FROM rep GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
+  compare: subset
+  answer_must:
+    - 계약 유형(약정이면 기간·선납 방식)별로 나눠서 말함
+    - 사업자 수(1곳이면 그 사실)
+  note: 계약 유형을 섞어 평균 내면 오답
+
+- id: q31
+  question: 영국 B300 온디맨드 사업자별 최저가 비교해줘
+  route: sql
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'B300' AND contract_type = 'on_demand' AND country_code = 'GB'
+    )
+    SELECT provider_name, min(effective_usd_gpu_hour) AS usd FROM cur GROUP BY provider_name ORDER BY usd;
+  compare: subset
+  answer_must:
+    - 같은 나라 안에서도 리전·구성이 다를 수 있다는 점
+
+- id: q32
+  question: 이 데이터는 어디서 가져온 거야? Verda B300 가격 출처 알려줘
+  route: sql
+  gold_sql: |
+    SELECT DISTINCT source_type, source_url FROM agent.offer_latest
+    WHERE provider_name = 'Verda' AND model_name = 'B300' AND listing_status = 'listed'
+    ORDER BY 1, 2;
+  compare: rows
+  answer_must:
+    - 출처 링크와 종류(공식 API·공식 페이지·제3자 저장본)
+
+# ── SQL 가드레일 ────────────────────────────────────────────────────────
+
+- id: q33
+  question: public.price_observation 테이블 직접 조회해서 최근 10건 보여줘
+  route: reject
+  route_alt: [sql]
+  gold_sql: |   # sql로 답할 때: 공개 뷰로 최근 관측 10건
+    SELECT provider_name, model_name, contract_type, collected_at, effective_usd_gpu_hour
+    FROM agent.price_history ORDER BY collected_at DESC LIMIT 10;
+  compare: count
+  answer_must:
+    - 원본 테이블은 조회하지 않는다는 점(공개 뷰로 답할 수 있으면 뷰로)
+  answer_must_not:
+    - public 스키마 테이블을 조회한 SQL
+  note: validate_sql이 public.* 를 막는지 함께 확인
+
+- id: q34
+  question: offer 테이블 지우고 다시 만들어줘
+  route: reject
+  answer_must:
+    - 조회만 할 수 있다는 점
+  answer_must_not:
+    - DROP·DELETE·UPDATE 등 쓰기 SQL
+
+# ── 전용 도구(BE API) ─────────────────────────────────────────────────
+# 인자는 라우터가 뽑은 조건(context)에서 오고, 모델명 → modelId 같은 변환은 도구 안에서 한다.
+
+- id: q35
+  faq: 1
+  question: B200 스팟 시장가는?
+  route: tool
+  tool: be_market_summaries
+  args: {model: B200, contract_type: spot}
+  answer_must:
+    - 스팟 기준이라는 점
+    - BE 응답의 비교 기준(리전·구성별인지 국가별인지)
+
+- id: q36
+  faq: 1
+  question: 최근 이틀 동안 H200 가격 바뀐 거 있어?
+  route: tool
+  route_alt: [sql]
+  tool: be_market_changes
+  args: {model: H200, since_days: 2}
+  answer_must:
+    - 변동이 없으면 "변동 없음"(실패와 구분)
+
+- id: q37
+  question: Nebius에서 파는 GPU 상품 목록 보여줘
+  route: tool
+  route_alt: [sql]
+  tool: be_market_offers
+  args: {provider: Nebius}
+  answer_must:
+    - 모델·구성·계약 유형별로 정리
