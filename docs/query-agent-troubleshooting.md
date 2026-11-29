@@ -1,0 +1,72 @@
+# query-agent 트러블슈팅
+
+이슈 #90·#26 작업 중 겪은 문제. 평가 회차별 실패는 [평가 결과](query-agent-evaluation.md)에 따로 있다.
+
+## 데이터·뷰
+
+| 증상 | 원인 | 해결 | 커밋 |
+| --- | --- | --- | --- |
+| 원화 가격이 자주 비어 있음 | 원화 환산이 하루 1번(14:00)이고 주말·공휴일엔 환율이 없음. 1시간 수집분은 다음 날까지 원화 없음 | 환산을 매시 50분에도 실행(#101). `offer_latest`는 저장된 원화 대신 최신 USD × 최신 환율(`price_history`는 저장된 원화) | 77e3fd4(PR #102·#103), 743c19e |
+| 사라진 오퍼 21건이 전부 오탐 | 시간별 점검(`hourly:`)은 바뀐 오퍼만 남겨, 마지막 점검에 안 보였다고 사라진 게 아님 | 기준은 대상의 마지막 완료 일일 점검, 마지막으로 보인 날은 일일·시간별 중 가장 늦은 날 | 743c19e |
+| `offer_latest` 조회 5초 | `LATERAL` 서브쿼리가 오퍼마다 반복 | CTE로 한 번에 계산(0.1~0.2초) | 743c19e |
+| 확정 할인율 236건 중 110건이 틀림 | `payment_option` NULL 비교가 NULL이 되어 조건이 빠짐 | `coalesce`로 처리 | 743c19e |
+| 할인율 `ok`가 BE와 다름 | 최소 수량·단위, 환산 규칙 버전 비교 누락 | BE `contractDiscountReason`대로 조건 추가 | 743c19e |
+| 환율이 없으면 오퍼 행이 사라짐 | 환율 CTE를 `CROSS JOIN` | `LEFT JOIN … ON true`(원화만 NULL) | 743c19e |
+| 뷰 수정이 적용 안 됨 | `CREATE OR REPLACE VIEW`는 컬럼 순서를 못 바꿈 | 파일 맨 위에 `DROP VIEW IF EXISTS` | 743c19e |
+| BE 시장가 비교 그룹 389개가 모두 사업자 1곳 | `SAME_CONDITION`이 리전 이름·사양 텍스트까지 같아야 묶음(사업자 고유값) | BE에 `comparisonType=SAME_COUNTRY` 추가 요청(미발송). 그전엔 "경쟁사 1곳 가격"이라고 밝힘 | — |
+| 로컬 DB에서 템플릿 검색 불가 | 로컬은 PostgreSQL 17, pgvector 없음(RDS는 18) | `pgvector/pgvector:pg18` + 새 볼륨, RDS 덤프 복원 | 38f5420 |
+| 이력 SQL 5.8초로 시간 초과 | `price_history` 뷰를 한 SQL에서 두 번 읽음 | 설명서에 "한 번만 읽고 CTE로 나눔". 뷰 튜닝은 남음 | c49989d |
+
+## SQL 검증기
+
+agy 검토 5차례에서 찾았다. 막힌 SQL은 이유와 고칠 방법을 LLM에 돌려준다.
+
+| 증상 | 원인 | 해결 | 커밋 |
+| --- | --- | --- | --- |
+| `search_path=agent`인데 `pg_user`가 조회됨 | `pg_catalog`는 `search_path`와 상관없이 보임 | 테이블은 공개 뷰 4개만, 이름으로 검사 | 204284b |
+| 서브쿼리 CTE 이름으로 진짜 테이블 조회 | CTE 이름을 문장 전체에서 인정 | CTE는 정의된 범위 안에서만 | 204284b |
+| `('search_path'::text).current_setting`이 실행됨 | `(x).func`는 `func(x)` 호출인데 `FuncCall`이 아닌 `A_Indirection`으로 파싱 | 배열 첨자 외 `A_Indirection` 차단 | 204284b |
+| `JSON_VALUE(… RETURNING regclass)`, `JSON_TABLE` 통과 | 형변환·FROM 함수 검사가 `TypeCast`·`RangeFunction`만 봄 | `TypeName` 전체에서 `reg*`, `JsonTable` 차단 | 204284b |
+| `current_user`·`current_schema` 통과 | `SQLValueFunction`은 함수 검사 밖 | 날짜·시각만 허용 | 204284b |
+| `FROM a, b`·`NATURAL JOIN`으로 카티션 곱 | `CROSS JOIN` 구문만 막음 | 쉼표·NATURAL 조인도 차단 | 204284b |
+| `lpad('a', 500000000, 'a')`로 메모리 고갈 | 허용 함수가 큰 문자열을 만듦 | `lpad`·`rpad`·`format` 제외 | 204284b |
+| 주석이 감싸기 괄호를 먹음(`SELECT 1 --`) | `SELECT * FROM (q) LIMIT 101`에 원문을 그대로 넣음 | 파서로 다시 쓴 SQL을 감쌈 | c0a9205 |
+| 계약 유형을 섞은 평균이 통과 | `contract_type`이 어디든 있으면 통과(`IS NOT NULL`, `count(DISTINCT contract_type)`) | `= 상수`·한 값 `IN`·`GROUP BY`·`PARTITION BY`만 인정 | 204284b |
+| 가격 컬럼을 `usd`로 바꾸면 검사 우회 | 가격 컬럼을 이름으로만 판단 | CTE·서브쿼리 별칭을 따라감(`count` 별칭 제외) | 204284b |
+| `lower(contract_type) = …`, `GROUPING SETS ((…))` 정상 SQL이 막힘 | 감싼 식·`RowExpr`를 못 풂 | 형변환·`lower` 등은 벗기고, 그룹은 펼침 | 204284b |
+| `split_part(…, 2)`의 2를 `GROUP BY 2`로 읽음 | GROUP BY 아래 모든 정수를 위치 번호로 봄 | 최상위 정수만 | 204284b |
+| `array_agg` 결과에서 JSON 오류 | 배열 안 `Decimal`·날짜를 안 바꿈 | 재귀로 변환 | 204284b |
+
+## MCP·환경
+
+| 증상 | 원인 | 해결 | 커밋 |
+| --- | --- | --- | --- |
+| `from mcp.server.fastmcp` 실패 | MCP SDK 2.x에서 `FastMCP`가 `MCPServer`로 바뀜 | `mcp.server.mcpserver.MCPServer` | c0a9205 |
+| MCP 자식 프로세스가 LLM·추적 키를 가짐 | 자식 env에서 빼도 자식이 `.env`를 다시 읽어 되살림 | 자식은 `.env`에서 DB 설정만 읽고, env는 허용 목록으로 넘김 | 1cffa9e |
+| 추적을 꺼도 계속 추적될 수 있음 | 옛 이름 `LANGCHAIN_TRACING_V2`가 남음 | 끌 때 옛 이름도 false | c5ba079 |
+| OpenAI 401 (`.env`에 새 키를 넣었는데) | `~/.zshrc`가 예전 키를 export. 로더는 있는 env를 덮지 않음(배포 Secret 우선) | 로컬은 `env -u OPENAI_API_KEY`로 실행. `~/.zshrc` 정리 필요 | — |
+| 테스트 15개가 갑자기 건너뜀 | 설정 테스트가 가짜 DB 주소를 프로세스 env에 남김 | 테스트에서 `os.environ`을 따로 둠 | 1cffa9e |
+| Inspector가 서버를 못 띄움(ENOENT) | zsh는 `$S`를 단어로 안 나눔 | venv python 경로를 직접 넘김 | — |
+
+## 그래프
+
+| 증상 | 원인 | 해결 | 커밋 |
+| --- | --- | --- | --- |
+| 템플릿에서 뷰를 못 뽑음 | `:model` 자리표시자가 파서 오류 | 자리표시자를 `NULL`로 바꿔 파싱, 비면 LLM 선택 | 1cffa9e |
+| 긴 후속 질문이 잘림 | 라우터 이력을 300자로 자를 때 이번 질문도 자름 | 지난 턴만 자름 | 1cffa9e |
+| 검증 도구 오류에 그래프가 멈춤 | 도구 오류 응답에 `reason`이 없어 `KeyError` | 도구 오류로 처리해 재생성 | 1cffa9e |
+| SQL 안에 추천 이유 문자열 | LLM이 설명을 SQL 상수로 넣음 | 지시문: SQL은 값만 | 1cffa9e |
+
+## 평가·채점
+
+자세한 건 [평가 결과](query-agent-evaluation.md). 채점기가 틀린 답을 통과시키던 것 위주.
+
+| 증상 | 원인 | 해결 | 커밋 |
+| --- | --- | --- | --- |
+| 가격·횟수가 100배 틀려도 통과 | 소수↔퍼센트 배율을 모든 숫자 열에 허용(`changes`도 비율로 봄) | 비율 이름 열(`rate`·`pct`·`discount`)만 | 2c7b152 |
+| 사업자가 틀려도 통과 | 모든 행이 같은 값인 열을 비교에서 뺌 | 정답 SQL의 필터 값일 때만 뺌 | 2c7b152 |
+| 데이터가 있는데 "0건"으로 답해도 통과 / 0건을 집계 1행으로 답하면 탈락 | 0건 판정이 행 수만 봄 | 값 없는 집계 1행은 0건으로 봄 | 2c7b152 |
+| 심사 토큰 0 | 토큰 집계를 심사 전에 닫음 | 심사까지 집계 | 2c7b152 |
+| 대화 문항 심사 실패 | 마지막 질문만 넘김 | 앞선 대화도 넘김 | 2c7b152 |
+| 한 문항 오류로 전체 결과가 저장 안 됨 | 정답 SQL 실행·심사가 예외 처리 밖 | 문항 단위로 격리, 정답 SQL 실패는 따로 표시 | 2c7b152 |
+| 둘 다 0건인데 탈락 | rows 비교가 0건일 때도 열 수를 봄 | 둘 다 0건이면 통과 | 09f7864 |
