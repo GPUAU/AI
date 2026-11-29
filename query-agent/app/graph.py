@@ -91,7 +91,7 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
         return f"{catalog.get('공통 규칙')}\n\n{catalog.views(state['selected_views'])}"
 
     async def make_template(state: QState) -> dict:
-        user = f"{view_docs(state)}\n\n질문: {state['question']}"
+        user = f"{view_docs(state)}\n\n{catalog.get('예시')}\n\n질문: {state['question']}"
         out = await llm.json("template", P.TEMPLATE_SYSTEM, user, P.TEMPLATE_SCHEMA)
         return {"template": {"sql": out["template_sql"], "source": "generated"}}
 
