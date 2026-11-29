@@ -38,9 +38,14 @@ price_certainty = 'firm' AND result_status = 'success' AND effective_usd_gpu_hou
 
 **집계할 때**
 - 같은 상품이 GPU 1·2·4·8개 구성으로 GPU당 가격이 같은 행이 여러 개 있다. 그대로 평균 내면 구성이 많은 사업자로 쏠린다. **사업자별 최저가를 먼저 뽑고** 그 값들로 최소·중앙값·최대를 낸다(BE 시장가와 같은 방식).
-- 계약 유형이 섞이면 가격 의미가 달라진다. `offer_latest`·`price_history`를 집계할 때는 `contract_type`을 WHERE나 GROUP BY에 반드시 넣는다.
+- 계약 유형이 섞이면 가격 의미가 달라진다. `offer_latest`·`price_history`를 집계할 때는 `contract_type = '…'`로 하나를 고르거나 `GROUP BY contract_type`으로 나눈다(`IS NOT NULL`·여러 값 `IN`은 안 됨). 검증기가 막는다.
 - 약정은 기간(`commitment_months`)과 선납 방식(`payment_option`)마다 가격·할인율이 다르다. 약정을 집계할 때는 둘 다 WHERE나 GROUP BY에 넣는다.
 - 평균·최솟값·할인율 같은 계산은 SQL 안에서 끝낸다.
+
+**SQL 작성 제약(검증기가 막는다)**
+- SELECT 한 문장. 위 4개 뷰와 그 안에서 만든 CTE만 쓴다.
+- 조인은 `JOIN … ON`/`USING`만. `FROM a, b`·`CROSS JOIN`·`NATURAL JOIN`은 안 된다.
+- 함수는 집계·윈도·숫자·기본 문자·날짜 함수만. `generate_series` 같은 FROM 절 함수, `(식).이름` 표기는 안 된다.
 
 **사업자 비교 범위**
 - `region_code`는 사업자 고유 이름(`us-east-1`, `eu-north1`, `CANADA-1`, AWS 스팟은 `use1-az3` 같은 가용영역 ID)이라 사업자끼리 같은 값이 없다. 사업자를 비교할 때는 `country_code`(ISO 국가 코드)로 묶는다.
