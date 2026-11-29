@@ -200,3 +200,17 @@ def test_dept_flow_has_no_power_false_alarm(Agent, tmp_path, dept_docs):
     s = past_analyze(agent, s)
     s = agent.answer(s.id, Answer(question_id=s.question.id, values={}))
     assert "POWER_PER_GPU" not in {c.code for c in s.checks}
+
+
+def test_table_vs_sentence_mismatch_is_shown(Agent, tmp_path, dept_docs):
+    """영업팀 표는 70%인데 문장이 60%면 담당자 카드 힌트와 단계 경고에 보인다 (오류 묶음 E4에서 찾은 결함)."""
+    d = dept_docs["06"]
+    rows = [r.model_copy(update={"cells": ["", "유료 가동률은 196,224 ÷ 280,320 = 60%입니다."]}) if r.row == 11 else r
+            for r in d.rows]
+    docs = [d.model_copy(update={"rows": rows}) if k == "06" else v for k, v in dept_docs.items()]
+    agent, s = start_many(Agent, tmp_path, docs)
+    s = past_analyze(agent, s)
+    f = {x.name: x for x in s.question.fields}
+    assert f["utilization"].value == 70 and "문장 교차 확인 불일치" in f["utilization"].hint
+    board = next(b for b in s.board if b.key == Step.MISSING)
+    assert board.status.value == "WARNING" and any("유료 가동률: 표 값과 문장 값이 달라요" in x for x in board.details)

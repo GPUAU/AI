@@ -211,12 +211,15 @@ def discount_suggestion(terms, cand: float, cost: float) -> dict | None:
     if cand <= cost or cand <= 0:
         return None
     best = math.floor((1 - cost / cand) * 100 + 1e-9) / 100
-    fix = [t for t in terms if t.price < cost and t.discount_rate > best]
+    # 할인율이 마진과 같으면(예: 마진 25%·할인 25%) 가격이 원가와 같고 반올림으로 원가 아래가 된다 → 1%p 낮춘다
+    fix = {t.years: max(0.0, min(best, round(t.discount_rate - 0.01, 2))) for t in terms if t.price < cost}
+    fix = {y: r for y, r in fix.items() if cand * (1 - r) >= cost}
     if not fix:
         return None
-    label = " · ".join(f"{t.years}년 할인 {t.discount_rate:.0%} → {best:.0%}" for t in fix)
-    effect = " · ".join(f"{t.years}년가 ${cand * (1 - best):.2f}" for t in fix) + f" ≥ 원가 ${cost:.2f}"
-    return {"label": label, "effect": effect, "terms": {str(t.years): best for t in fix}}
+    old = {t.years: t.discount_rate for t in terms}
+    label = " · ".join(f"{y}년 할인 {old[y]:.0%} → {r:.0%}" for y, r in fix.items())
+    effect = " · ".join(f"{y}년가 ${cand * (1 - r):.2f}" for y, r in fix.items()) + f" ≥ 원가 ${cost:.2f}"
+    return {"label": label, "effect": effect, "terms": {str(y): r for y, r in fix.items()}}
 
 
 def verdict(fs: list) -> tuple[str, list[str]]:

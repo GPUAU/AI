@@ -1,0 +1,23 @@
+{
+  "_note": "정상 묶음(가상 시나리오) 기준표 칸 정답. 연간 금액은 원(KRW). 8개 문서가 서로 맞는다.",
+  "cells": {
+    "acquisition": 844500000,
+    "gpu_model": "H200 141GB",
+    "gpu_count": 16,
+    "electricity": 31200000,
+    "rack": 14400000,
+    "network": 9600000,
+    "depreciation_years": 5,
+    "operations": 44000000,
+    "utilization": 0.75,
+    "fx_krw_per_usd": 1380,
+    "target_rate": 0.25,
+    "pricing_method": "REVENUE_MARGIN"
+  },
+  "plan": {
+    "plan_annual_cost": 268100000,
+    "plan_hourly_cost": 2550,
+    "plan_price": 3401,
+    "plan_price_usd": 2.46
+  }
+}

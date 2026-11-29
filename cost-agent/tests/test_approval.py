@@ -195,3 +195,18 @@ def test_odd_mix_and_bench_warn():
     s.checks = [__import__("app.models", fromlist=["BenchFinding"]).BenchFinding(
         code="KW_PER_GPU", message="x", value=1, low=1.2, high=3.5, source="s")]
     assert {"ODD_MIX", "BENCH_WARN"} <= codes(s, ap)
+
+
+def test_discount_suggestion_when_discount_equals_margin():
+    """마진 25%·5년 할인 25%면 가격이 원가와 같고 반올림으로 원가 아래가 된다. 제안이 빠지면 '돌아가서 고치기'만 남아 같은 값을 다시 넣게 된다
+    (검증 묶음 A를 끝까지 돌리다 찾은 결함)."""
+    from app.agent.approval import discount_suggestion
+    from app.agent.models import TermPrice
+    cost = 1.848134
+    cand = cost / 0.75
+    terms = [TermPrice(years=3, discount_rate=0.15, price=round(cand * 0.85, 4)),
+             TermPrice(years=5, discount_rate=0.25, price=round(cand * 0.75, 4))]
+    assert terms[1].price < cost
+    sug = discount_suggestion(terms, cand, cost)
+    assert sug is not None and sug["terms"] == {"5": 0.24}
+    assert cand * (1 - 0.24) >= cost and "5년 할인 25% → 24%" in sug["label"]
