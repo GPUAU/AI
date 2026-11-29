@@ -7,13 +7,13 @@ from collections.abc import AsyncIterator
 from .sensitive import BLOCKED_ANSWER, is_sensitive
 
 
-async def ask(graph, thread_id: str, text: str) -> AsyncIterator[dict]:
+async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) -> AsyncIterator[dict]:
     """이벤트: step(노드 끝남) / sql / result / answer. 막힌 질문은 원문을 상태·로그에 남기지 않는다."""
     if is_sensitive(text):
         yield {"type": "answer", "route": "blocked", "answer": BLOCKED_ANSWER}
         return
     answer, route = None, None
-    config = {"configurable": {"thread_id": thread_id}}
+    config = {"configurable": {"thread_id": thread_id}, "metadata": metadata or {}}
     async for update in graph.astream({"input": text}, config, stream_mode="updates"):
         for node, data in update.items():
             data = data or {}

@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from typing import Protocol
 
 from . import tracing
 from .config import LLMSettings
 
 LIGHT_TASKS = frozenset({"router", "schema"})  # 짧은 판단은 ROUTER_MODEL
+
+# 호출한 쪽이 설정하면 토큰 사용량을 task별로 모은다(평가 실행기가 문항별로 씀)
+usage: ContextVar[dict | None] = ContextVar("llm_usage", default=None)
+
+
+def record(task: str, resp) -> None:
+    acc = usage.get()
+    if acc is not None and getattr(resp, "usage", None):
+        acc.setdefault(task, {"calls": 0, "tokens": 0})
+        acc[task]["calls"] += 1
+        acc[task]["tokens"] += resp.usage.total_tokens
 
 
 class LLM(Protocol):
@@ -34,6 +46,7 @@ class OpenAILLM:
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             response_format={"type": "json_schema", "json_schema": {"name": task, "schema": schema, "strict": True}},
         )
+        record(task, resp)
         return json.loads(resp.choices[0].message.content or "{}")
 
     async def text(self, task: str, system: str, user: str) -> str:
@@ -41,4 +54,5 @@ class OpenAILLM:
             model=self.model(task),
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         )
+        record(task, resp)
         return (resp.choices[0].message.content or "").strip()
