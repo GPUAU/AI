@@ -190,11 +190,13 @@ async def run_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str) -> dic
 async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc: dict) -> dict:
     turns = [t["question"] for t in item["turns"]] if "turns" in item else [item["question"]]
     started = time.monotonic()
-    answers = []
+    answers, saved_templates, template_hits = [], [], []
     for q in turns:
         events = [e async for e in ask(graph, f"{run_id}-{item['id']}", q,
                                        metadata={"eval_run": run_id, "eval_id": item["id"]})]
         answers.append(next(e["answer"] for e in reversed(events) if e["type"] == "answer"))
+        saved_templates = [e["id"] for e in events if e["type"] == "template_saved"]  # 채점하는 마지막 턴 것만
+        template_hits += [e["id"] for e in events if e["type"] == "template"]
     elapsed = time.monotonic() - started
 
     final = next(e for e in reversed(events) if e["type"] == "answer")
@@ -207,7 +209,8 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
 
     out = {"id": item["id"], "question": turns[-1], "expected_route": expected, "route": route,
            "route_ok": route in expected, "sql": sql, "retries": retries, "answer": final["answer"],
-           "seconds": round(elapsed, 1), "usage": acc}  # acc는 심사가 끝날 때까지 채워진다
+           "seconds": round(elapsed, 1), "usage": acc, "saved_templates": saved_templates,
+           "template_hits": template_hits}  # acc는 심사가 끝날 때까지 채워진다
 
     if item.get("gold_sql") and route == "sql":
         gold = await tools.call("run_query", {"sql": item["gold_sql"]})
@@ -281,7 +284,9 @@ def report(meta: dict, results: list) -> str:
              f"| SQL 결과 | {rate(done, 'sql_ok')} |",
              f"| 답변 기준 | {rate(done, 'answer_ok')} |",
              f"| SQL 질문 지연 | 평균 {sum(secs) / len(secs):.1f}초, 최대 {max(secs):.1f}초 |" if secs else "| SQL 질문 지연 | - |",
-             f"| 토큰(심사 제외) | 합계 {sum(tokens):,}, 문항 평균 {sum(tokens) // max(len(tokens), 1):,} |", "",
+             f"| 토큰(심사 제외) | 합계 {sum(tokens):,}, 문항 평균 {sum(tokens) // max(len(tokens), 1):,} |",
+             f"| 템플릿 | 적중 {sum(bool(r.get('template_hits')) for r in results)}문항, "
+             f"새로 저장 {sum(len(r.get('saved_templates', [])) for r in results)}개 |", "",
              "## 문항별", "", "| id | 상태 | 경로(기대) | SQL | 답변 | 재시도 | 초 |", "| --- | --- | --- | --- | --- | --- | --- |"]
     for r in results:
         if "error" in r:
