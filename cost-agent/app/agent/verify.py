@@ -21,7 +21,7 @@ def _risk_conditions(s) -> list[tuple[str, str]]:
     if (a.get("grades") or {}).get("acquisition_amount") == "예시값":
         out.append(("acq_example", "서버·GPU 취득비가 리포트 예시값이에요 — 견적서 값으로 바꿔야 해요"))
     if not (s.approval and s.approval.interest_applied):
-        out.append(("no_financing", "금융비용(이자)이 원가에 반영되지 않았어요 — 마진이 실제보다 높게 보일 수 있어요"))
+        out.append(("no_financing", "금융비용(이자)이 원가에 반영되지 않아 마진이 실제보다 높게 보일 수 있어요"))
     for b in list(getattr(s.draft, "bench", []) if s.draft else []) + list(s.checks):
         out.append((f"bench:{b.code}", f"업계 기준선 경고: {b.message}"))
     for g, rec in s.missing_answers.items():
@@ -67,7 +67,7 @@ def verify(s) -> tuple[list[str], list[str]]:
         ok["시장 통계"] = True
     # 리스크는 실제로 만든 보고서(HTML)에 실렸는지 본다
     from . import report_html as RH
-    rendered = RH.build_report_html(s, verified=([], []))
+    rendered = RH.build_report_html(s, verified=([], []), polish=False)  # 윤문 전 문장으로 비교
     ok["리스크 누락 금지"] = all(escape(RH.formal(text)) in rendered for _, text in _risk_conditions(s))  # 보고서는 합니다체로 싣는다
     # 권고는 세션 상태로 발견 사항을 다시 만들어 저장된 것과 비교한다
     if ap:

@@ -144,3 +144,21 @@ def test_formal_turns_screen_sentences_into_report_tone():
         "금융비용(이자)이 원가에 반영되지 않았습니다 — 마진이 실제보다 높게 보일 수 있습니다"
     assert formal("시장 범위 $3.99~$10.00 밖이에요") == "시장 범위 $3.99~$10.00 밖입니다"
     assert formal("5년가: 원가 $2.12보다 낮아요") == "5년가: 원가 $2.12보다 낮습니다"
+
+
+def test_report_sentences_read_as_formal_prose(tmp_path, detailed_doc):
+    """윤문(humanize-korean) 반영: 명사형 종결·대시 덧붙임·조사 오류 없이 합니다체 문장으로."""
+    _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
+    h = build_report_html(s)
+    assert "’을 권고" not in h
+    assert any(f"{v}</b> 권고합니다" in h for v in ("승인을", "조건부 승인을", "재검토를"))
+    assert "비쌈" not in h and "다시 확인<" not in h and "투자금 이자." not in h
+    assert "제안하는 것을" not in h and "— 일치" not in h and "높게 보일 수 있습니다" in h
+
+
+def test_position_sentence():
+    from app.agent.report_html import position_sentence
+    assert position_sentence("사업자 중앙값 수준 · 사업자 5곳 중 2곳보다 비쌈") == "사업자 중앙값 수준이며 사업자 5곳 중 2곳보다 비쌉니다"
+    assert position_sentence("사업자 중앙값 대비 +12% · 사업자 5곳 중 4곳보다 비쌈") == "사업자 중앙값보다 12% 높고 사업자 5곳 중 4곳보다 비쌉니다"
+    assert position_sentence("사업자 중앙값 대비 -8% · 사업자 5곳 중 1곳보다 비쌈") == "사업자 중앙값보다 8% 낮고 사업자 5곳 중 1곳보다 비쌉니다"
+    assert position_sentence("시장 최저가보다 낮음") == "시장 최저가보다 낮습니다"

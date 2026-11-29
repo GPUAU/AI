@@ -62,6 +62,8 @@ class AgentError(RuntimeError):
 
 
 class CostAgent(SheetFlow):
+    polish_completion = None
+
     def __init__(self, bills: BillService, backend: BackendClient, fields_completion=None):
         self.bills = bills
         self.backend = backend
@@ -69,6 +71,7 @@ class CostAgent(SheetFlow):
         self._docs: dict[str, ExtractedDocument] = {}
         self._hits: dict[str, list] = {}  # 세션 → 부서 문서에서 뽑은 칸 값 (기준표 재구성용)
         self.fields_completion = fields_completion  # 부서 문서 칸 위치 매핑용 LLM (없으면 규칙만)
+        self.polish_completion = type(self).polish_completion  # 보고서 문장 윤문용 LLM (없으면 템플릿 문장 그대로)
 
     # ------------------------------------------------------------------ 진입점
     def start(self, doc: ExtractedDocument, goal: Goal) -> AgentSession:
@@ -443,7 +446,7 @@ class CostAgent(SheetFlow):
             FieldSpec(name="target_rate", label="목표 마진 (%)", value=20, hint="제안값 20%: 같은 보고서의 목표 마진 예시"),
             self._inhouse_field(s),
             FieldSpec(name="interest_rate_type", label="금융비용 (금리)", type="select", value=rate_type,
-                      hint="투자금 이자. 적용하지 않으면 보고서에 '금융비용 미반영'으로 표시돼요",
+                      hint="투자금에 붙는 이자예요. 적용하지 않으면 보고서에 '금융비용 미반영'으로 표시돼요",
                       options=[Option(value="NOT_APPLIED", label="적용 안 함"), Option(value="ASSUMED", label="가정"),
                                Option(value="ACTUAL_LOAN", label="실제 대출")]),
             FieldSpec(name="annual_interest_rate", label="연 금리 (%)", required=False, value=rate_value,
@@ -985,8 +988,22 @@ class CostAgent(SheetFlow):
             self._log(s, Step.REPORT, "warn", "보고서 자동 검증 실패: " + ", ".join(s.checks_failed))
             return
         s.report_ready = True
+        self._polish_report(s)
         self._log(s, Step.REPORT, "result", "견적 근거서(엑셀)를 만들었습니다.")
         self._board(s, Step.REPORT, Status.DONE, "엑셀 다운로드 가능")
+
+    def _polish_report(self, s: AgentSession) -> None:
+        """승인 보고서 문장을 한 번 윤문해 세션에 둔다 (가린 사본만 LLM에 · 검사에 걸린 문장과 실패는 템플릿 그대로)."""
+        s.report_polish = None
+        complete = self.polish_completion
+        if not complete:
+            return
+        from .polish import polish_sentences
+        from .report_html import report_sentences
+        s.report_polish = polish_sentences(report_sentences(s), complete)
+        p = s.report_polish
+        self._log(s, Step.REPORT, "tool", f"보고서 문장 윤문: {p['applied']}/{p['total']}문장 적용"
+                  + (" (AI 호출 실패로 템플릿 문장 그대로)" if p["error"] else ""))
 
     # ------------------------------------------------------------------ 공통
     def _board(self, s: AgentSession, step: Step, status: Status, summary: str | None = None,
