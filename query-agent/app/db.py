@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from psycopg import AsyncConnection, errors
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 from .config import Settings
 from .sqlguard import validate_sql
@@ -62,6 +62,8 @@ async def run_query(pool: AsyncConnectionPool, sql: str, max_rows: int = 100) ->
             rows = await cur.fetchmany(max_rows + 1)
     except errors.QueryCanceled:
         return _error("timeout", "조회 시간이 초과됐습니다. 조건을 좁혀 주세요")
+    except (errors.OperationalError, PoolTimeout):  # 연결 실패: SQL을 다시 만들어도 같다
+        return _error("unavailable", "가격 데이터베이스에 연결하지 못했습니다")
     except SCHEMA_ERRORS as e:
         return _error("schema", e.diag.message_primary or str(e))
     except errors.Error as e:

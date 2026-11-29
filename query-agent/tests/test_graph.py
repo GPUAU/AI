@@ -8,7 +8,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent import ask
 from app.config import Settings
-from app.graph import GIVE_UP_ANSWER, MAX_ATTEMPTS, TIMEOUT_ANSWER, build_graph
+from app.graph import DB_DOWN_ANSWER, GIVE_UP_ANSWER, MAX_ATTEMPTS, TIMEOUT_ANSWER, build_graph
 from app.mcp_server import build_server
 from app.sensitive import BLOCKED_ANSWER
 from app.tools import Catalog, connect
@@ -84,7 +84,7 @@ async def test_happy_path(settings):
     assert steps(events) == ["start_turn", "router", "template_search", "schema", "make_template", "make_sql",
                              "validate", "execute", "answer", "save_template", "finish"]
     assert last(events, "result")["row_count"] > 0
-    assert last(events, "answer") == {"type": "answer", "route": "sql", "answer": "H100 최저가는 …"}
+    assert last(events, "answer")["answer"] == "H100 최저가는 …" and last(events, "answer")["route"] == "sql"
     assert state["result"] is None  # 결과 원본은 대화 상태에 남기지 않는다
     assert [m["role"] for m in state["messages"]] == ["user", "assistant"]
     assert "템플릿:" in llm.calls[3][1]  # SQL 생성에 템플릿이 들어간다
@@ -138,7 +138,7 @@ async def test_clarify_and_follow_up_keeps_context(settings):
                   sql=[{"sql": GOOD_SQL, "notes": []}], answer=["ok"])
     (first, second), state = await run(settings, llm, "가격 알려줘", "H100 온디맨드")
     assert steps(first) == ["start_turn", "router", "finish"]
-    assert last(first, "answer") == {"type": "answer", "route": "clarify", "answer": "어떤 GPU 모델인가요?"}
+    assert (last(first, "answer")["route"], last(first, "answer")["answer"]) == ("clarify", "어떤 GPU 모델인가요?")
     router_input = [c for c in llm.calls if c[0] == "router"][1][1]
     assert "어떤 GPU 모델인가요?" in router_input and "H100 온디맨드" in router_input  # 앞 대화를 넘긴다
     assert state["context"]["model"] == "H100" and len(state["messages"]) == 4
@@ -147,5 +147,23 @@ async def test_clarify_and_follow_up_keeps_context(settings):
 async def test_sensitive_input_never_reaches_llm(settings):
     llm = FakeLLM()
     (events,), state = await run(settings, llm, "원가가 2달러인데 마진 30%면 제안가는?")
-    assert events == [{"type": "answer", "route": "blocked", "answer": BLOCKED_ANSWER}]
+    assert len(events) == 1 and (events[0]["route"], events[0]["answer"]) == ("blocked", BLOCKED_ANSWER)
     assert llm.calls == [] and not state  # 그래프도 안 탄다(원문이 상태에 남지 않음)
+
+
+async def test_db_down_is_not_retried(settings):
+    """MCP 쪽 DB 연결 실패는 SQL을 다시 만들어도 같아 바로 안내한다."""
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
+                  sql=[{"sql": GOOD_SQL, "notes": []}])
+    async with connect(build_server(settings)) as tools:
+        real = tools.call
+
+        async def flaky(name, args):
+            if name == "run_query":
+                return {"ok": False, "error": {"type": "unavailable", "message": "연결 실패"}}
+            return await real(name, args)
+
+        tools.call = flaky
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        events = [e async for e in ask(graph, "t1", "q")]
+    assert last(events, "answer")["answer"] == DB_DOWN_ANSWER and steps(events).count("make_sql") == 1

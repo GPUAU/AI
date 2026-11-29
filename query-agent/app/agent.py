@@ -8,17 +8,27 @@ from .sensitive import BLOCKED_ANSWER, is_sensitive
 
 
 async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) -> AsyncIterator[dict]:
-    """이벤트: step(노드 끝남) / sql / result / answer. 막힌 질문은 원문을 상태·로그에 남기지 않는다."""
+    """이벤트: step(노드 끝남) / template / sql / result / token / retry / template_saved / answer(마지막).
+    막힌 질문은 원문을 상태·로그에 남기지 않는다."""
     if is_sensitive(text):
-        yield {"type": "answer", "route": "blocked", "answer": BLOCKED_ANSWER}
+        yield {"type": "answer", "route": "blocked", "answer": BLOCKED_ANSWER, "notes": [], "path": None,
+               "row_count": None, "truncated": None}
         return
-    answer, route = None, None
+    answer, route, notes, result, path = None, None, [], None, None
     config = {"configurable": {"thread_id": thread_id}, "metadata": metadata or {}}
-    async for update in graph.astream({"input": text}, config, stream_mode="updates"):
-        for node, data in update.items():
+    async for mode, chunk in graph.astream({"input": text}, config, stream_mode=["updates", "custom"]):
+        if mode == "custom":
+            yield chunk
+            continue
+        for node, data in chunk.items():
             data = data or {}
             yield {"type": "step", "node": node}
             route = data.get("route", route)
+            notes = data.get("notes", notes)
+            if node == "template_search":
+                path = "template" if data.get("template") else "generated"
+            if node == "make_template":  # 템플릿이 맞았다가 뷰 누락으로 새로 만든 경우도
+                path = "generated"
             if node == "template_search" and data.get("template"):
                 t = data["template"]
                 yield {"type": "template", "id": t.get("id"), "similarity": t.get("similarity")}
@@ -27,11 +37,12 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
             if node == "save_template" and data.get("saved_template_id"):
                 yield {"type": "template_saved", "id": data["saved_template_id"]}
             if node == "execute" and data.get("result"):
-                r = data["result"]
-                yield {"type": "result", "columns": r["columns"], "rows": r["rows"], "row_count": r["row_count"],
-                       "truncated": r["truncated"]}
+                result = data["result"]
+                yield {"type": "result", "columns": result["columns"], "rows": result["rows"],
+                       "row_count": result["row_count"], "truncated": result["truncated"]}
             if data.get("last_error"):
                 yield {"type": "retry", "node": node, "error": data["last_error"]}
             if data.get("answer"):
                 answer = data["answer"]
-    yield {"type": "answer", "route": route, "answer": answer}
+    yield {"type": "answer", "route": route, "answer": answer, "notes": notes, "path": path,
+           "row_count": result["row_count"] if result else None, "truncated": result["truncated"] if result else None}

@@ -65,3 +65,15 @@ class OpenAILLM:
         )
         record(task, resp)
         return (resp.choices[0].message.content or "").strip()
+
+    async def stream(self, task: str, system: str, user: str):
+        """답변을 조각으로 흘려보낸다(SSE token). 마지막 조각의 usage로 토큰을 집계한다."""
+        resp = await self.client.chat.completions.create(
+            model=self.model(task), stream=True, stream_options={"include_usage": True},
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        )
+        async for chunk in resp:
+            if chunk.usage:
+                record(task, chunk)
+            if chunk.choices and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content

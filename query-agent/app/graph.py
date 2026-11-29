@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Literal, TypedDict
 
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
 from . import prompts as P
@@ -23,6 +24,7 @@ ROWS_FOR_ANSWER = 50
 
 TIMEOUT_ANSWER = "조회 시간이 초과됐습니다. 모델·사업자·국가·기간 같은 조건을 좁혀 다시 물어봐 주세요."
 GIVE_UP_ANSWER = "이 질문은 조회 SQL을 만들지 못했습니다. 조건을 바꾸거나 더 구체적으로 물어봐 주세요."
+DB_DOWN_ANSWER = "가격 데이터베이스에 연결하지 못했습니다. 잠시 후 다시 물어봐 주세요."
 
 
 class QState(TypedDict, total=False):
@@ -137,6 +139,8 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
         kind = r["error"]["type"]
         if kind == "timeout":  # 재생성해도 같다. 조건을 좁혀 달라고 안내
             return {"answer": TIMEOUT_ANSWER, "last_error": None}
+        if kind in ("unavailable", "tool_error"):  # DB·도구 장애는 SQL 문제가 아니다
+            return {"answer": DB_DOWN_ANSWER, "last_error": None}
         return failed(state, f"실행 오류({kind}): {r['error']['message']}", retry_schema=kind == "schema")
 
     async def answer(state: QState) -> dict:
@@ -145,7 +149,13 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
                    "truncated": r["truncated"] or r["row_count"] > ROWS_FOR_ANSWER}
         user = (f"질문: {state['question']}\n기준(notes): {json.dumps(state.get('notes', []), ensure_ascii=False)}\n"
                 f"조회 결과: {json.dumps(payload, ensure_ascii=False, default=str)}")
-        return {"answer": await llm.text("answer", P.ANSWER_SYSTEM, user)}
+        if not hasattr(llm, "stream"):
+            return {"answer": await llm.text("answer", P.ANSWER_SYSTEM, user)}
+        write, parts = get_stream_writer(), []
+        async for piece in llm.stream("answer", P.ANSWER_SYSTEM, user):
+            parts.append(piece)
+            write({"type": "token", "text": piece})  # FastAPI가 SSE token 이벤트로 보낸다
+        return {"answer": "".join(parts).strip()}
 
     async def save_template(state: QState) -> dict:
         """새로 만든 템플릿으로 답했으면 pending으로 저장한다(best-effort, 실패해도 답변은 그대로)."""
