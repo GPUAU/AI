@@ -291,3 +291,13 @@ def check_contract_type(stmt: ast.SelectStmt) -> None:
         raise Rejected("contract_type_missing",
                        "온디맨드·스팟·약정 가격이 섞여 집계됩니다. "
                        "contract_type = '…'로 하나를 고르거나 GROUP BY contract_type으로 나누세요")
+
+
+def views_in(sql: str) -> set[str]:
+    """SQL이 쓰는 공개 뷰 이름. 템플릿의 뷰를 코드로 뽑거나, 고르지 않은 뷰를 썼는지 볼 때 쓴다."""
+    sql = re.sub(r"(?<![:\w]):([A-Za-z_]\w*)", "NULL", sql)  # 템플릿의 :model 같은 자리표시자(::형변환은 그대로)
+    try:
+        stmts = parse_sql(sql)
+    except ParseError:
+        return set()
+    return {n.relname for n in nodes(tuple(s.stmt for s in stmts)) if isinstance(n, ast.RangeVar)} & VIEWS

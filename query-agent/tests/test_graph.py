@@ -1,0 +1,151 @@
+"""그래프 흐름 테스트. LLM은 정해진 답을 돌려주는 가짜, MCP 서버·DB는 진짜(로컬 DB가 없으면 건너뜀)."""
+
+from dataclasses import replace
+
+import psycopg
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.agent import ask
+from app.config import Settings
+from app.graph import GIVE_UP_ANSWER, MAX_ATTEMPTS, TIMEOUT_ANSWER, build_graph
+from app.mcp_server import build_server
+from app.sensitive import BLOCKED_ANSWER
+from app.tools import Catalog, connect
+
+pytestmark = pytest.mark.anyio
+
+GOOD_SQL = ("SELECT provider_name, min(effective_usd_gpu_hour) AS usd FROM offer_latest "
+            "WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed "
+            "AND model_name = 'H100' AND contract_type = 'on_demand' GROUP BY 1 ORDER BY 2")
+SLOW_SQL = "SELECT count(*) FROM price_history a JOIN price_history b ON a.offer_id <> b.offer_id"
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture(scope="module")
+def settings():
+    s = Settings.from_env()
+    try:
+        psycopg.connect(s.database_url, connect_timeout=2).close()
+    except psycopg.OperationalError:
+        pytest.skip("로컬 DB 없음")
+    return replace(s, timeout_ms=1000)
+
+
+class FakeLLM:
+    """task별로 차례대로 꺼내 줄 답을 받는다. 부른 기록은 calls에 남긴다."""
+
+    def __init__(self, **script):
+        self.script = {k: list(v) for k, v in script.items()}
+        self.calls = []
+
+    def _next(self, task, user):
+        self.calls.append((task, user))
+        return self.script[task].pop(0)
+
+    async def json(self, task, system, user, schema):
+        return self._next(task, user)
+
+    async def text(self, task, system, user):
+        return self._next(task, user)
+
+
+def route(r="sql", question="미국 H100 온디맨드 최저가", reply=None, **context):
+    return {"route": r, "question": question, "reply": reply, "context": context}
+
+
+async def run(settings, llm, *questions):
+    async with connect(build_server(settings)) as tools:
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        turns = []
+        for q in questions:
+            turns.append([e async for e in ask(graph, "t1", q)])
+        state = (await graph.aget_state({"configurable": {"thread_id": "t1"}})).values
+        return turns, state
+
+
+def last(events, kind):
+    return [e for e in events if e["type"] == kind][-1]
+
+
+def steps(events):
+    return [e["node"] for e in events if e["type"] == "step"]
+
+
+async def test_happy_path(settings):
+    llm = FakeLLM(router=[route(model="H100")], schema=[{"views": ["offer_latest"]}],
+                  template=[{"template_sql": GOOD_SQL.replace("'H100'", ":model")}],
+                  sql=[{"sql": GOOD_SQL, "notes": ["사업자별 최저가"]}], answer=["H100 최저가는 …"])
+    (events,), state = await run(settings, llm, "H100 온디맨드 최저가")
+    assert steps(events) == ["start_turn", "router", "template_search", "schema", "make_template", "make_sql",
+                             "validate", "execute", "answer", "finish"]
+    assert last(events, "result")["row_count"] > 0
+    assert last(events, "answer") == {"type": "answer", "route": "sql", "answer": "H100 최저가는 …"}
+    assert state["result"] is None  # 결과 원본은 대화 상태에 남기지 않는다
+    assert [m["role"] for m in state["messages"]] == ["user", "assistant"]
+    assert "템플릿:" in llm.calls[3][1]  # SQL 생성에 템플릿이 들어간다
+
+
+async def test_invalid_sql_regenerates(settings):
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
+                  sql=[{"sql": "SELECT pg_sleep(1)", "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
+    (events,), state = await run(settings, llm, "q")
+    assert [e["error"].split(":")[0] for e in events if e["type"] == "retry"] == ["검증 실패(function_not_allowed)"]
+    assert "pg_sleep" in [c for c in llm.calls if c[0] == "sql"][1][1]  # 이전 SQL과 오류를 넣어 다시 만든다
+    assert last(events, "answer")["answer"] == "ok"
+
+
+async def test_unselected_view_goes_back_to_schema(settings):
+    llm = FakeLLM(router=[route()], schema=[{"views": ["price_history"]}, {"views": ["offer_latest"]}],
+                  template=[{"template_sql": "a"}, {"template_sql": "b"}],
+                  sql=[{"sql": GOOD_SQL, "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
+    (events,), _ = await run(settings, llm, "q")
+    assert steps(events).count("schema") == 2 and steps(events).count("make_template") == 2
+    assert "고르지 않은 뷰" in [c for c in llm.calls if c[0] == "schema"][1][1]
+
+
+async def test_missing_column_goes_back_to_schema(settings):
+    bad = "SELECT no_such_col FROM offer_latest"
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}] * 2, template=[{"template_sql": "…"}] * 2,
+                  sql=[{"sql": bad, "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
+    (events,), _ = await run(settings, llm, "q")
+    assert "실행 오류(schema)" in last(events, "retry")["error"] and steps(events).count("schema") == 2
+
+
+async def test_gives_up_after_max_attempts(settings):
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
+                  sql=[{"sql": "SELECT pg_sleep(1)", "notes": []}] * MAX_ATTEMPTS)
+    (events,), _ = await run(settings, llm, "q")
+    assert steps(events)[-2:] == ["give_up", "finish"] and last(events, "answer")["answer"] == GIVE_UP_ANSWER
+
+
+async def test_timeout_is_not_retried(settings):
+    llm = FakeLLM(router=[route()], schema=[{"views": ["price_history"]}], template=[{"template_sql": "…"}],
+                  sql=[{"sql": SLOW_SQL, "notes": []}])
+    (events,), _ = await run(settings, llm, "q")
+    assert last(events, "answer")["answer"] == TIMEOUT_ANSWER and "make_sql" == steps(events)[5]
+    assert steps(events).count("make_sql") == 1
+
+
+async def test_clarify_and_follow_up_keeps_context(settings):
+    llm = FakeLLM(router=[route("clarify", "가격 알려줘", "어떤 GPU 모델인가요?"),
+                          route(question="H100 온디맨드 최저가", model="H100", contract_type="on_demand")],
+                  schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
+                  sql=[{"sql": GOOD_SQL, "notes": []}], answer=["ok"])
+    (first, second), state = await run(settings, llm, "가격 알려줘", "H100 온디맨드")
+    assert steps(first) == ["start_turn", "router", "finish"]
+    assert last(first, "answer") == {"type": "answer", "route": "clarify", "answer": "어떤 GPU 모델인가요?"}
+    router_input = [c for c in llm.calls if c[0] == "router"][1][1]
+    assert "어떤 GPU 모델인가요?" in router_input and "H100 온디맨드" in router_input  # 앞 대화를 넘긴다
+    assert state["context"]["model"] == "H100" and len(state["messages"]) == 4
+
+
+async def test_sensitive_input_never_reaches_llm(settings):
+    llm = FakeLLM()
+    (events,), state = await run(settings, llm, "원가가 2달러인데 마진 30%면 제안가는?")
+    assert events == [{"type": "answer", "route": "blocked", "answer": BLOCKED_ANSWER}]
+    assert llm.calls == [] and not state  # 그래프도 안 탄다(원문이 상태에 남지 않음)
