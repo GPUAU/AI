@@ -1,0 +1,68 @@
+{
+  "_note": "오류 묶음(가상 시나리오): 부서마다 넣은 실수와 에이전트가 보여야 하는 반응.",
+  "errors": [
+    {
+      "id": "E1",
+      "doc": "02 인프라운영팀",
+      "mistake": "서버 3대·GPU 24장으로 적음 (구매 견적은 2대·16장)",
+      "expect": "gpu_count 충돌",
+      "check": {
+        "conflict": "gpu_count"
+      }
+    },
+    {
+      "id": "E2",
+      "doc": "03 시설운영팀",
+      "mistake": "월 합계를 4,900,000원으로 잘못 더함 (항목 합 4,600,000원)",
+      "expect": "청구서 총액 대조 불일치",
+      "check": {
+        "bill_mismatch": true
+      }
+    },
+    {
+      "id": "E3",
+      "doc": "04 재무회계팀",
+      "mistake": "취득비에 부가세 포함 금액 928,950,000원을 씀",
+      "expect": "acquisition 충돌 (구매팀 공급가액 844,500,000원)",
+      "check": {
+        "conflict": "acquisition"
+      }
+    },
+    {
+      "id": "E4",
+      "doc": "06 영업팀",
+      "mistake": "표의 유료 시간은 80%인데 기준표 문장은 75%",
+      "expect": "유료 가동률: 표 값과 문장 값 불일치 표시",
+      "check": {
+        "prose_mismatch": "utilization"
+      }
+    },
+    {
+      "id": "E5",
+      "doc": "07 자금팀",
+      "mistake": "문서 누락",
+      "expect": "환율 칸 빈칸 → 담당자 확인",
+      "check": {
+        "empty": "fx_krw_per_usd"
+      }
+    },
+    {
+      "id": "E6",
+      "doc": "08 사업기획팀",
+      "mistake": "검산에서 시설비를 빠뜨림 (시간당 2,025원)",
+      "expect": "사업기획팀 검산 대비 불일치",
+      "check": {
+        "plan_mismatch": true
+      }
+    },
+    {
+      "id": "E7",
+      "doc": "02 인프라운영팀",
+      "mistake": "E1 때문에 공급 가능 시간 210,240 (16장이면 140,160)",
+      "expect": "공급 가능 시간 교차 확인 불일치 (또는 GPU 수 충돌로 확인 불가)",
+      "check": {
+        "supply_or_conflict": true
+      }
+    }
+  ]
+}

@@ -177,7 +177,9 @@ class SheetFlow:
         c = s.sheet.cells
         filled = sum(1 for k in SPEC if c[k].status == "filled")
         n = len(s.sheet_answers)
-        details = cross_checks(s.sheet) + s.sheet.notices
+        prose_off = [f"{SPEC[k].label}: 표 값과 문장 값이 달라요 — {c[k].note}" for k in SPEC
+                     if "문장 교차 확인 불일치" in (c[k].note or "")]  # 같은 문서 안에서 표와 문장이 다른 경우
+        details = prose_off + cross_checks(s.sheet) + s.sheet.notices
         warn = n or s.sheet.notices or any("불일치" in d for d in details)
         self._board(s, Step.MISSING, Status.WARNING if warn else Status.DONE,
                     f"기준표 {filled}칸 채움" + (f" · 담당자 확인 {n}칸" if n else ""), details[:6])
@@ -210,7 +212,7 @@ class SheetFlow:
             elif f.name == "interest_rate_type" and f.name in av:
                 f.value = av[f.name]
             elif f.name in ("utilization", "target_rate") and f.name in av:
-                f.value, f.hint = round(float(av[f.name]) * 100, 4), src(f.name)
+                f.value, f.hint = round(float(av[f.name]) * 100, 4), src(f.name) + (f" · {c[f.name].note}" if c[f.name].note else "")
             elif f.name in ("gpu_count", "depreciation_years", "pricing_method", "fx_krw_per_usd") and f.name in av:
                 f.value, f.hint = av[f.name], src(f.name) + (f" · {c[f.name].note}" if c[f.name].note else "")
             out.append(f)
