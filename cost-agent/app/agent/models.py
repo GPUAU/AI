@@ -175,6 +175,7 @@ class AgentSession(BaseModel):
     terms: list[TermPrice] = Field(default_factory=list)
     summary: list[str] = Field(default_factory=list)
     report_ready: bool = False
+    report_polish: dict | None = None  # 보고서 문장 자동 윤문 결과 {map: 원문→윤문, applied, total, error}
     # 에이전트(그래프) 판단에 쓰는 상태
     engine: str = "workflow"  # workflow | graph
     mismatch_ok: bool = False  # 총액 불일치를 담당자가 알고 진행
