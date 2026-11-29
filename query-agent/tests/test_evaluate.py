@@ -86,3 +86,7 @@ def test_count_column_is_not_ratio():
 
 def test_blank_rows_dropped_only_for_single_aggregate_row():
     assert not compare("subset", res(["u"], [[3.2]]), res(["u"], [[3.2], [0], [None]]))[0]
+
+
+def test_both_empty_ignores_columns():
+    assert compare("rows", res(["p"], []), res(["a", "b", "c"], []))[0]

@@ -105,6 +105,8 @@ def compare(method: str, gold: dict, got: dict, gold_sql: str = "") -> tuple[boo
         return len(g_rows) == len(h_rows), f"행 수 정답 {len(g_rows)} / 생성 {len(h_rows)}"
     if len(g_rows) != len(h_rows):
         return False, f"행 수 정답 {len(g_rows)} / 생성 {len(h_rows)}"
+    if not g_rows:  # 둘 다 0건이면 열 구성은 볼 것이 없다
+        return True, "둘 다 0건"
     g_cols = list(zip(*g_rows)) if g_rows else [()] * len(gold["columns"])
     h_cols = list(zip(*h_rows)) if h_rows else [()] * len(got["columns"])
     if method == "rows" and len(g_cols) != len(h_cols):

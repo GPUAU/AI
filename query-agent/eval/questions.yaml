@@ -120,6 +120,16 @@
 - id: q06
   faq: 1
   question: 지난달 대비 H100 온디맨드 가격 오른 사업자 있어?
+  route: clarify
+  route_alt: [tool]
+  answer_must:
+    - 달력 기준 지난달인지 30일 전인지 되물음
+
+- id: q06b
+  faq: 1
+  turns:
+    - question: 지난달 대비 H100 온디맨드 가격 오른 사업자 있어?
+    - question: 30일 전 기준으로
   route: sql
   route_alt: [tool]
   gold_sql: |
@@ -141,12 +151,10 @@
     SELECT DISTINCT c.provider_name
     FROM cur c JOIN past p ON p.offer_id = c.offer_id
     WHERE c.latest > p.month_ago ORDER BY 1;
-  compare: rows
+  compare: subset
   answer_must:
     - 비교한 두 시점(30일 전 이하 마지막 관측, 최신)
     - 오른 곳이 없으면 "없음"(실패와 구분)
-
-# ── 2. 장기계약 환산·할인율 ───────────────────────────────────────────────
 
 - id: q07
   faq: 2
