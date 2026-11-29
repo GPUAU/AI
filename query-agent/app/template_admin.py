@@ -1,6 +1,7 @@
 """템플릿 관리(개발용). 승인은 사람이 결과를 확인한 뒤에 한다.
 
     uv run python -m app.template_admin init             # 스키마·테이블 만들기(로컬)
+    uv run python -m app.template_admin views            # agent 뷰 다시 만들기(스키마 설명서 옆 agent_views.sql)
     uv run python -m app.template_admin list [--status pending]
     uv run python -m app.template_admin show 3
     uv run python -m app.template_admin approve 3 4      # reject도 같은 형식
@@ -30,6 +31,15 @@ def init(settings: Settings) -> None:
     with connect(settings) as conn:
         conn.execute(DDL.read_text(encoding="utf-8"))
     print("query_agent.sql_template 준비됨")
+
+
+def views(settings: Settings) -> None:
+    """agent_views.sql을 한 트랜잭션으로 적용한다. 뷰를 지우고 다시 만드는 동안 조회는 기다린다(빈 틈이 없다)."""
+    path = settings.schema_doc.parent / "agent_views.sql"
+    with psycopg.connect(settings.database_url) as conn, conn.transaction():
+        conn.execute("SET LOCAL lock_timeout = '10s'")  # 긴 조회가 잡고 있으면 기다리다 포기한다
+        conn.execute(path.read_text(encoding="utf-8"))
+    print(f"agent 뷰 적용: {path.name}")
 
 
 def list_templates(settings: Settings, status: str | None) -> None:
@@ -90,6 +100,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init")
+    sub.add_parser("views")
     p = sub.add_parser("list")
     p.add_argument("--status", choices=["pending", "approved", "rejected"])
     sub.add_parser("show").add_argument("id", type=int)
@@ -101,6 +112,8 @@ def main() -> None:
     settings = Settings.from_env()
     if args.cmd == "init":
         init(settings)
+    elif args.cmd == "views":
+        views(settings)
     elif args.cmd == "list":
         list_templates(settings, args.status)
     elif args.cmd == "show":
