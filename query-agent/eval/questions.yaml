@@ -281,13 +281,15 @@
   gold_sql: |
     WITH cur AS (
       SELECT * FROM agent.offer_latest
-      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
-        AND model_name = 'H100' AND contract_type = 'on_demand'
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed AND model_name = 'H100'
     ), rep AS (
-      SELECT provider_name, min(effective_usd_gpu_hour) AS usd FROM cur GROUP BY provider_name
+      SELECT contract_type, commitment_months, payment_option, provider_name, min(effective_usd_gpu_hour) AS usd
+      FROM cur GROUP BY 1, 2, 3, 4
     )
-    SELECT min(usd) AS min_usd, max(usd) AS max_usd FROM rep;
+    SELECT contract_type, commitment_months, payment_option, min(usd) AS min_usd, max(usd) AS max_usd
+    FROM rep GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
   compare: subset
+  note: 계약 유형을 말하지 않았으니 q30과 같이 계약 조건별로 나눈다
   answer_must:
     - 시장가 범위 기반 참고가일 뿐이라는 점
     - 정식 제안가는 원가 계산(cost-agent 화면)으로 안내
