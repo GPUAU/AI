@@ -165,7 +165,7 @@ MCP 구성 요소 (Resource / Tool / Prompt)
 
 - 챗봇의 SQL 생성 지시문은 MCP Prompt가 아니라 에이전트 레포에 둔다. MCP Prompt는 사용자가 부르는 것이고, 프롬프트 버전 실험을 한 곳에서 하기 위해서다.
 - 도구 설명은 "X를 한다"가 아니라 "Z 상황에서 X를 한다"로 쓰고, 입력 필드마다 `Field(description=...)`을 붙인다. MCP Inspector 체크리스트로 점검한다.
-- 챗봇용 서버는 앱 시작(lifespan) 때 한 번 띄워 유지한다. 죽으면 다시 띄운다. exec로 뜬 서버는 stdin이 닫히면 바로 끝낸다.
+- 챗봇용 서버는 앱 시작(lifespan) 때 한 번 띄워 유지한다. 죽으면 `/health`가 503을 내고 k8s가 Pod째 다시 띄운다(자식만 따로 살리지 않는다). exec로 뜬 서버는 stdin이 닫히면 바로 끝낸다.
 - 한 서버에 여러 요청이 동시에 온다. 서버 안 DB 호출은 async(psycopg `AsyncConnectionPool`)로 해서 느린 쿼리 하나가 다른 요청을 막지 않게 한다.
 - 참고 사례: https://jnh99.tistory.com/8 (서비스는 인-프로세스 `call_tool`, Claude Desktop은 stdio). 그 글의 약점(SELECT 문자열 검사만, 권한 분리 없음, 템플릿 재사용 없음)을 보완한다.
 - AWS 공식 `postgres-mcp-server`는 Secrets Manager 권한이 필요해 쓰지 않는다.
@@ -347,6 +347,8 @@ RDS 현황 (2026-11-29 확인)
 - nginx: 응답 헤더 `X-Accel-Buffering: no`, FE nginx `/query/` location에 `proxy_buffering off`, `proxy_http_version 1.1`, `proxy_set_header Connection ""`, `proxy_read_timeout` 상향(기본 60초). Ingress도 버퍼링·타임아웃 확인. FE 레포는 직접 고친다.
 - 그래프 내부의 `astream`은 단일 프로세스 안의 이벤트이고, 이를 SSE 이벤트로 바꾸는 것은 FastAPI가 맡는다.
 - 이벤트 스키마는 Pydantic으로 정의하고, 새 type이 추가돼도 FE가 깨지지 않게 모르는 type은 무시한다.
+- 구현: `query-agent/app/main.py`(`POST /v1/messages`), 이벤트 표는 `query-agent/README.md`. `metadata`는 지금 경로(route·템플릿/생성 path)·적용 기준(notes)·행 수·잘림만 준다. 기준 수집 시각·출처는 아직 없다.
+- 로컬 측정: `start` 0.04초, 템플릿 미적중 질문의 첫 토큰 14초·완료 15초.
 
 ## 화면
 
