@@ -17,7 +17,7 @@ query-agent가 SQL을 만들 때 읽는 설명서. 뷰 정의는 `agent_views.sq
 ## 공통 규칙
 
 **가격 단위**
-- 모든 가격은 GPU 1장·1시간 기준이다(`*_gpu_hour`). GPU 수로 다시 나누지 않는다.
+- 모든 가격은 GPU 1장·1시간 기준이다(`*_gpu_hour`). GPU 수로 다시 나누지 않는다. "GPU당"은 이 단위를 말하는 것이지 1장 구성(`gpu_count = 1`)으로 거르라는 뜻이 아니다.
 - 기본은 실효가 `effective_*`(선납금·약정 총액을 반영한 값)다. 명목가 `nominal_*`는 약정에서 대부분 비어 있다.
 - 월 비용은 GPU당 시간 가격 × 730시간으로 계산한다(수집 데이터의 환산 규칙과 같은 기준). 답할 때 "월 730시간 기준"이라고 밝힌다.
 
@@ -97,7 +97,7 @@ price_certainty = 'firm' AND result_status = 'success' AND effective_usd_gpu_hou
 | original_currency, original_time_unit, raw_price_text | 원본 통화·단위·원문 |
 | effective_usd_gpu_hour, nominal_usd_gpu_hour | USD/GPU·시간 실효가, 명목가 |
 | effective_krw_gpu_hour, nominal_krw_gpu_hour, krw_per_usd, fx_reference_date | 원화 가격, 쓴 환율, 환율 기준일 |
-| source_type, source_url, primary_verified | 출처 종류·링크. 제3자 저장본이면 공식 값과 같은지(true 같음 / false 그 사이 바뀜 / NULL 대조 불가) |
+| source_type, source_url, primary_verified | 지금 가격의 출처 종류·링크(출처를 물으면 `listing_status = 'listed'`인 오퍼의 DISTINCT 출처). 제3자 저장본이면 공식 값과 같은지(true 같음 / false 그 사이 바뀜 / NULL 대조 불가) |
 | listing_status, is_fresh, is_firm, is_computed | 공통 규칙 참고 |
 | is_comparable | BE 시장 비교의 조건이 모두 알려진 오퍼. BE 화면과 같은 기준으로 비교할 때만 쓴다 |
 
@@ -115,7 +115,8 @@ price_certainty = 'firm' AND result_status = 'success' AND effective_usd_gpu_hou
 | effective_usd_gpu_hour | USD/GPU·시간 실효가 |
 | effective_krw_gpu_hour, fx_reference_date | 관측 당시 환율로 저장된 원화와 그 환율 기준일 |
 
-- 변동은 오퍼별로 이전 관측과 비교한다: `lag(effective_usd_gpu_hour) OVER (PARTITION BY offer_id ORDER BY ...)`.
+- 변동은 오퍼별로 이전 관측과 비교한다: `lag(effective_usd_gpu_hour) OVER (PARTITION BY offer_id ORDER BY ...)`. 사업자 최저가끼리 비교하면 상품 구성이 바뀐 것이 가격 변동처럼 보인다.
+- 스팟은 1시간마다 관측된다. 변동 횟수는 오퍼·날짜별 마지막 관측으로 하루 단위로 센다(아래 예시).
 - `lag()`는 기간 조건을 걸기 전에 계산하고, 기간 조건은 바깥에서 건다. 안쪽에서 걸면 기간 첫날의 변동이 빠진다.
 - 스팟은 1시간마다 작게 바뀌어 관측이 많다. "지난주 대비"처럼 하루 단위로 볼 때는 오퍼·날짜별 마지막 관측을 먼저 고른다. 스팟과 온디맨드는 나눠서 보여 준다.
 
@@ -157,7 +158,7 @@ price_certainty = 'firm' AND result_status = 'success' AND effective_usd_gpu_hou
 | `not_listed`, `stale`, `price_unavailable` | 약정 가격이 가격표에 없음, 오래됨, 환산 불가 |
 | `not_comparable` | 약정 기간·선납 방식을 모르거나 최소 수량·환산 규칙이 달라 비교할 수 없음 |
 
-- 확정 할인율만 물으면 `discount_status = 'ok'`. 추정까지 보여 줄 때는 `ok`와 `scenario`를 나눠서 보여 준다.
+- 할인율을 물으면 `discount_status IN ('ok', 'scenario')`로 고르고 `discount_status`로 나눠서 보여 준다(확정과 추정을 섞지 않는다). "확정"만 물으면 `ok`만.
 - 할인율은 선납 방식마다 다르다. 평균을 낼 때는 `payment_option`별로 나눈다.
 
 ## 예시
