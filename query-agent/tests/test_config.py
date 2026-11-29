@@ -13,5 +13,7 @@ def test_mcp_side_reads_only_db_keys(tmp_path, monkeypatch):
     assert "OPENAI_API_KEY" not in os.environ and "LANGSMITH_API_KEY" not in os.environ
 
 
-def test_child_env_has_no_llm_or_tracing_keys():
-    assert not {k for k in tools.CHILD_ENV if k.startswith(("OPENAI", "LANGSMITH", "LANGCHAIN"))}
+def test_child_env_has_only_embedding_key():
+    # 임베딩용 OpenAI 키만 넘기고 LLM 모델·추적 키는 안 넘긴다
+    assert not {k for k in tools.CHILD_ENV if k.startswith(("LANGSMITH", "LANGCHAIN"))}
+    assert {k for k in tools.CHILD_ENV if k.startswith("OPENAI")} == {"OPENAI_API_KEY"}

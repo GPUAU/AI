@@ -11,11 +11,11 @@ from contextlib import asynccontextmanager
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
-from .config import DB_KEYS, ROOT
+from .config import MCP_KEYS, ROOT
 from .schema_doc import sections
 
-# 자식 프로세스에 넘기는 환경변수(허용 목록). MCP 서버는 LLM·추적 키가 필요 없다
-CHILD_ENV = DB_KEYS | {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "VIRTUAL_ENV", "PYTHONPATH"}
+# 자식 프로세스에 넘기는 환경변수(허용 목록). 임베딩용 OpenAI 키는 넘기고 LLM 모델·추적 키는 안 넘긴다
+CHILD_ENV = MCP_KEYS | {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "VIRTUAL_ENV", "PYTHONPATH"}
 
 
 class MCPTools:

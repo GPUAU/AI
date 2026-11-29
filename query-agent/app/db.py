@@ -28,6 +28,16 @@ def open_pool(settings: Settings) -> AsyncConnectionPool:
                                configure=configure)
 
 
+def open_template_pool(settings: Settings, readonly: bool) -> AsyncConnectionPool:
+    """템플릿 저장소 풀. run_query 풀과 나눈다. --readonly(개발 도구)면 이것도 읽기 전용."""
+    options = f"-c search_path=query_agent,public -c statement_timeout={settings.timeout_ms}"
+    if readonly:
+        options += " -c default_transaction_read_only=on"
+    return AsyncConnectionPool(settings.database_url, min_size=1, max_size=2, open=False,
+                               kwargs={"options": options, "application_name": "query-agent-templates",
+                                       "autocommit": True})
+
+
 def to_json(value):
     if isinstance(value, (list, tuple)):  # array_agg 결과
         return [to_json(v) for v in value]

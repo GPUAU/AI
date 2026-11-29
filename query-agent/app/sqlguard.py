@@ -50,6 +50,7 @@ MIXED_CONTRACT_VIEWS = frozenset({"offer_latest", "price_history", "offer_disapp
 VALUE_AGGREGATES = frozenset({"avg", "sum", "min", "max", "percentile_cont", "percentile_disc", "mode",
                               "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop"})
 PRICE_COLUMN = re.compile(r"_(usd|krw)_")  # effective_usd_gpu_hour, nominal_krw_gpu_hour 등
+PLACEHOLDER = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")  # 템플릿의 :model 같은 자리표시자(::형변환은 그대로)
 
 
 @dataclass(frozen=True)
@@ -295,7 +296,7 @@ def check_contract_type(stmt: ast.SelectStmt) -> None:
 
 def views_in(sql: str) -> set[str]:
     """SQL이 쓰는 공개 뷰 이름. 템플릿의 뷰를 코드로 뽑거나, 고르지 않은 뷰를 썼는지 볼 때 쓴다."""
-    sql = re.sub(r"(?<![:\w]):([A-Za-z_]\w*)", "NULL", sql)  # 템플릿의 :model 같은 자리표시자(::형변환은 그대로)
+    sql = PLACEHOLDER.sub("NULL", sql)
     try:
         stmts = parse_sql(sql)
     except ParseError:
