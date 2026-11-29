@@ -1,0 +1,25 @@
+[project]
+name = "gpu-query-agent"
+version = "0.1.0"
+description = "GPU AU 가격 질의 에이전트 - 질문을 agent 뷰 SQL로 바꿔 답한다"
+requires-python = ">=3.12"
+dependencies = [
+  "mcp>=2.3,<3",
+  "psycopg[binary]>=3.2",
+  "psycopg-pool>=3.2",
+  "pglast>=8,<9",  # PostgreSQL 파서로 SQL 검증
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
