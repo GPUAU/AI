@@ -355,7 +355,7 @@ RDS 현황 (2026-11-29 확인)
 
 관측
 
-- cost-agent의 LangSmith 추적(`cost-agent/app/tracing.py`, 민감정보 가림)을 재사용한다.
+- LangSmith 추적. 환경변수 이름은 cost-agent와 같고(`LANGSMITH_API_KEY`가 있으면 켜짐, 프로젝트 `gpuau-query-agent`), 가림은 하지 않는다. 민감 입력은 그래프 전에 막고 나머지는 공개 가격 질문이라, 가리면 질문·SQL을 추적에서 볼 수 없어 디버깅·평가에 못 쓴다. LangGraph 자동 추적 + OpenAI 클라이언트 `wrap_openai`. MCP 자식 프로세스에는 DB 설정만 넘긴다(LLM·추적 키 없음).
 - metadata: `thread_id`, `stream_id`, 경로(도구/템플릿/생성/거절), `template_id`, `prompt_version`, 모델, 재시도 횟수.
 - 질의 로그(질문·경로·SQL·성공 여부)는 stdout 구조화 로그로도 남긴다.
 
