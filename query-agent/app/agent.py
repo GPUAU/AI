@@ -19,8 +19,13 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
             data = data or {}
             yield {"type": "step", "node": node}
             route = data.get("route", route)
+            if node == "template_search" and data.get("template"):
+                t = data["template"]
+                yield {"type": "template", "id": t.get("id"), "similarity": t.get("similarity")}
             if node == "validate" and data.get("last_error") is None:
                 yield {"type": "sql", "sql": (await graph.aget_state(config)).values.get("sql")}
+            if node == "save_template" and data.get("saved_template_id"):
+                yield {"type": "template_saved", "id": data["saved_template_id"]}
             if node == "execute" and data.get("result"):
                 r = data["result"]
                 yield {"type": "result", "columns": r["columns"], "rows": r["rows"], "row_count": r["row_count"],

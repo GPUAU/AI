@@ -33,7 +33,7 @@ def settings():
         psycopg.connect(s.database_url, connect_timeout=2).close()
     except psycopg.OperationalError:
         pytest.skip("로컬 DB 없음")
-    return replace(s, timeout_ms=1000)
+    return replace(s, timeout_ms=1000, embedding_model=None, openai_api_key=None)  # 템플릿은 test_templates.py
 
 
 class FakeLLM:
@@ -82,7 +82,7 @@ async def test_happy_path(settings):
                   sql=[{"sql": GOOD_SQL, "notes": ["사업자별 최저가"]}], answer=["H100 최저가는 …"])
     (events,), state = await run(settings, llm, "H100 온디맨드 최저가")
     assert steps(events) == ["start_turn", "router", "template_search", "schema", "make_template", "make_sql",
-                             "validate", "execute", "answer", "finish"]
+                             "validate", "execute", "answer", "save_template", "finish"]
     assert last(events, "result")["row_count"] > 0
     assert last(events, "answer") == {"type": "answer", "route": "sql", "answer": "H100 최저가는 …"}
     assert state["result"] is None  # 결과 원본은 대화 상태에 남기지 않는다

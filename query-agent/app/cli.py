@@ -17,8 +17,9 @@ from .tools import Catalog, connect
 
 
 async def main(questions: list[str]) -> None:
+    llm = OpenAILLM(LLMSettings.from_env())  # .env를 먼저 읽어 MCP 자식에 임베딩 설정을 넘긴다
     async with connect() as tools:
-        graph = build_graph(InMemorySaver(), OpenAILLM(LLMSettings.from_env()), tools, await Catalog.load(tools))
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
         thread_id = str(uuid.uuid4())
         for q in questions:
             print(f"\n▶ {q}")
@@ -32,6 +33,8 @@ async def main(questions: list[str]) -> None:
                     print(f"  재시도: {e['error'][:200]}")
                 elif e["type"] == "result":
                     print(f"  결과: {e['row_count']}행{' (잘림)' if e['truncated'] else ''} {e['rows'][:3]}")
+                elif e["type"] == "template":
+                    print(f"  템플릿 적중: id {e['id']} (유사도 {e['similarity']})")
                 elif e["type"] == "answer":
                     print(f"  경로: {e['route']} | {' → '.join(steps)}\n\n{e['answer']}")
 

@@ -15,6 +15,15 @@ LIGHT_TASKS = frozenset({"router", "schema"})  # 짧은 판단은 ROUTER_MODEL
 usage: ContextVar[dict | None] = ContextVar("llm_usage", default=None)
 
 
+def record_tokens(task: str, tokens: int) -> None:
+    """LLM 밖(예: MCP 서버의 임베딩)에서 쓴 토큰도 같은 표에 모은다."""
+    acc = usage.get()
+    if acc is not None:
+        acc.setdefault(task, {"calls": 0, "tokens": 0})
+        acc[task]["calls"] += 1
+        acc[task]["tokens"] += tokens
+
+
 def record(task: str, resp) -> None:
     acc = usage.get()
     if acc is not None and getattr(resp, "usage", None):

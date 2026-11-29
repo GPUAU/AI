@@ -13,7 +13,7 @@ from typing import Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from . import prompts as P
-from .llm import LLM
+from .llm import LLM, record_tokens
 from .sqlguard import views_in
 from .tools import Catalog, MCPTools
 
@@ -31,7 +31,7 @@ class QState(TypedDict, total=False):
     context: dict  # 누적 조건. 다음 턴으로 넘어간다
     question: str  # context와 합쳐 다시 쓴 질문
     route: str  # sql | clarify | reject
-    template: dict | None  # {"sql": 템플릿, "source": "search" | "generated"}
+    template: dict | None  # {"sql": 템플릿, "source": "search" | "generated", "id"?, "similarity"?}
     selected_views: list[str]
     schema_retry: bool  # 뷰 누락으로 돌아왔는지(돌아오면 항상 LLM이 다시 고른다)
     sql: str | None
@@ -41,10 +41,11 @@ class QState(TypedDict, total=False):
     attempts: int
     result: dict | None
     answer: str | None
+    saved_template_id: int | None  # 이번 턴에 pending으로 저장한 템플릿
 
 
 TURN_FIELDS = {"question": None, "route": None, "template": None, "selected_views": [], "schema_retry": False,
-               "sql": None, "notes": [], "errors": [], "last_error": None, "attempts": 0, "result": None, "answer": None}
+               "sql": None, "notes": [], "errors": [], "last_error": None, "attempts": 0, "saved_template_id": None, "result": None, "answer": None}
 
 
 def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
@@ -65,10 +66,16 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
         return update
 
     async def template_search(state: QState) -> dict:
-        if "search_templates" not in tools.names:  # 템플릿 저장소 전: 항상 없음
+        if "search_templates" not in tools.names:
             return {"template": None}
         found = await tools.call("search_templates", {"question": state["question"], "context": state["context"]})
-        return {"template": {"sql": found["sql_template"], "source": "search"} if found.get("sql_template") else None}
+        if found.get("embedding"):  # MCP 쪽 임베딩은 LangSmith 트리 밖이라 결과로 받아 집계한다
+            record_tokens("embedding", found["embedding"]["tokens"])
+        hit = found.get("template")
+        if not hit:
+            return {"template": None}
+        return {"template": {"sql": hit["sql_template"], "source": "search", "id": hit["id"],
+                             "similarity": hit["similarity"]}}
 
     async def schema(state: QState) -> dict:
         template = state.get("template")
@@ -140,6 +147,23 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
                 f"조회 결과: {json.dumps(payload, ensure_ascii=False, default=str)}")
         return {"answer": await llm.text("answer", P.ANSWER_SYSTEM, user)}
 
+    async def save_template(state: QState) -> dict:
+        """새로 만든 템플릿으로 답했으면 pending으로 저장한다(best-effort, 실패해도 답변은 그대로)."""
+        template = state.get("template")
+        if (template and template["source"] == "generated" and state.get("result")
+                and "save_template" in tools.names):
+            try:
+                saved = await tools.call("save_template", {
+                    "question": state["question"], "context": state.get("context"),
+                    "sql_template": template["sql"], "example_sql": state["sql"]})
+                if saved.get("embedding"):
+                    record_tokens("embedding", saved["embedding"]["tokens"])
+                if saved.get("saved"):
+                    return {"saved_template_id": saved["id"]}
+            except Exception:  # noqa: BLE001
+                pass
+        return {}
+
     async def give_up(state: QState) -> dict:
         return {"answer": GIVE_UP_ANSWER}
 
@@ -174,6 +198,7 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
     for name, fn in [("start_turn", start_turn), ("router", router), ("template_search", template_search),
                      ("schema", schema), ("make_template", make_template), ("make_sql", make_sql),
                      ("validate", validate), ("execute", execute), ("answer", answer),
+                     ("save_template", save_template),
                      ("give_up", give_up), ("finish", finish)]:
         g.add_node(name, fn)
     g.add_edge(START, "start_turn")
@@ -185,7 +210,8 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
     g.add_edge("make_sql", "validate")
     g.add_conditional_edges("validate", after_validate)
     g.add_conditional_edges("execute", after_execute)
-    g.add_edge("answer", "finish")
+    g.add_edge("answer", "save_template")
+    g.add_edge("save_template", "finish")
     g.add_edge("give_up", "finish")
     g.add_edge("finish", END)
     return g.compile(checkpointer=checkpointer)
