@@ -135,7 +135,7 @@ B로 시작한다. 우리 질문은 조인이 많아 C는 빠뜨릴 위험이 �
 2B를 고른 이유
 
 - 실제로 MCP로 통신하면서 Pod·이미지·배포는 늘지 않는다.
-- 같은 MCP 서버 코드를 챗봇과 개발 도구가 같이 쓴다. 개발 도구는 `kubectl exec -i deploy/query-agent -n u1-3 -- python -m query_agent.mcp_server --readonly`로 붙는다. stdio는 1:1이라 챗봇의 서버에 붙는 게 아니라 같은 코드로 프로세스를 하나 더 띄운다. 검증·도구는 같다. 지금처럼 소유자 계정(`u1_3`)으로 즉석 SQL을 치는 실수를 막는다.
+- 같은 MCP 서버 코드를 챗봇과 개발 도구가 같이 쓴다. 개발 도구는 `kubectl exec -i deploy/query-agent -n u1-3 -- python -m app.mcp_server --readonly`로 붙는다(Inspector는 이 명령을 command로 준다). stdio는 1:1이라 챗봇의 서버에 붙는 게 아니라 같은 코드로 프로세스를 하나 더 띄운다. 검증·도구는 같다. 지금처럼 소유자 계정(`u1_3`)으로 즉석 SQL을 치는 실수를 막는다.
 - exec로 띄운 프로세스는 Pod 메모리를 같이 쓴다. 여럿이 동시에 쓰면 메모리 limit에 여유를 둔다(OOM이면 챗봇과 메모리 세션이 같이 날아감).
 - exec로 들어가면 Pod 환경변수(DB 접속 정보, LLM 키)도 볼 수 있다. 보안 격리가 아니라 실수 방지다. exec 권한이 있는 사람만 쓸 수 있다.
 
@@ -349,6 +349,7 @@ RDS 현황 (2026-11-29 확인)
 - 이벤트 스키마는 Pydantic으로 정의하고, 새 type이 추가돼도 FE가 깨지지 않게 모르는 type은 무시한다.
 - 구현: `query-agent/app/main.py`(`POST /v1/messages`), 이벤트 표는 `query-agent/README.md`. `metadata`는 지금 경로(route·템플릿/생성 path)·적용 기준(notes)·행 수·잘림만 준다. 기준 수집 시각·출처는 아직 없다.
 - 로컬 측정: `start` 0.04초, 템플릿 미적중 질문의 첫 토큰 14초·완료 15초.
+- 배포: `query-agent/Dockerfile`, `query-agent/k8s/query-agent.yaml`, `.github/workflows/query-agent-deploy.yml`. 워커 1개, Pod 1개. 컨테이너 메모리는 앱과 MCP 자식 합쳐 약 210Mi.
 
 ## 화면
 

@@ -38,3 +38,26 @@ uv run pytest -q
 - 민감 입력(원가·마진 등)은 대화를 만들지 않고 바로 `done`(route `blocked`). 이때 `start.thread_id`는 보낸 대화가 살아 있을 때만 그 값, 아니면 `null`.
 - `GET /health`: MCP 자식 프로세스까지 확인. 죽으면 503(k8s가 Pod를 다시 띄움).
 - FE nginx `/query/` → 이 서비스: `proxy_buffering off`, `proxy_http_version 1.1`, `proxy_set_header Connection ""`, `proxy_read_timeout` 120초 이상.
+
+## 배포
+
+`main`에 `query-agent/` 또는 스키마 설명서가 바뀌어 올라가면 `.github/workflows/query-agent-deploy.yml`이 이미지(`teams/u1-3/app:query-agent-<sha>`)를 만들어 EKS `u1-3`에 적용한다.
+
+처음 한 번:
+
+1. 배포한다. `/health`는 MCP 자식만 보므로 뷰가 없어도 Pod는 뜬다(FE를 붙이기 전에 2·3을 마친다).
+2. RDS에 agent 뷰를 만든다(사설 RDS라 Pod 안에서). 한 트랜잭션으로 지우고 다시 만들어 적용 중에도 뷰가 비지 않는다.
+   `kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin views`
+   뷰 정의(`collector/src/gpu_collector/sql/agent_views.sql`)를 바꿨을 때도 배포 뒤 같은 명령을 다시 친다.
+3. 템플릿 테이블: `kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin init`. 없어도 템플릿 없이 답한다.
+4. Secret은 새로 만들지 않는다: `rds-credentials`(DB), `cost-agent-openai`(LLM·임베딩), `cost-agent-langsmith`(선택).
+
+로컬 이미지 확인:
+
+```bash
+docker buildx build --load --build-context schema=collector/src/gpu_collector/sql -t query-agent:dev query-agent   # 저장소 루트에서
+docker run --rm -p 8000:8000 -e OPENAI_API_KEY -e OPENAI_MODEL -e EMBEDDING_MODEL \
+  -e QUERY_DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5435/gpu_erd query-agent:dev
+```
+
+개발 도구(MCP Inspector·Claude Code)는 `kubectl exec -i -n u1-3 deploy/query-agent -- python -m app.mcp_server --readonly`로 붙는다. 템플릿 승인도 같은 방식(`python -m app.template_admin list|approve`).
