@@ -72,6 +72,8 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
     agent = build_agent(settings.agent_engine, service, backend, controller, checkpointer_from(settings.checkpoint_db))
     if hasattr(service.mapper, "_complete"):  # 부서 문서 칸 위치 매핑도 같은 LLM으로 (늘 가린 사본만 보낸다)
         agent.fields_completion = service.mapper._complete
+        if settings.report_polish:  # 승인 보고서 문장 윤문도 같은 LLM으로 (숫자·이름을 가린 문장만 보낸다)
+            agent.polish_completion = service.mapper._complete
 
     def svc() -> BillService:
         return service
