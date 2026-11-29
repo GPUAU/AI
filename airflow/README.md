@@ -26,6 +26,7 @@
 | `collect_nebius_spot` | 매시 40분 | `collect nebius --only nebius_spot_price_api --hourly` |
 | `collect_azure`·`collect_oracle`·`collect_scaleway`·`collect_hyperstack` | 매일 12:10 | `collect <사업자>` |
 | `gpu_fx_krw` | 매일 14:00 | `collect_fx` → `convert_krw` → `notify_summary` |
+| `gpu_krw_hourly` | 매시 50분 | `convert krw` (14:00 뒤 1시간 수집 관측의 원화 환산. 환율 수집 없음) |
 
 - 수집 DAG는 모두 collect → `notify_changes`(가격 변동 알림) → `check_failures`. 주기·출처는 `gpu_collect.py`의 `COLLECT`에서 바꾼다.
 - 1시간 주기는 가격이 실제로 움직이는 출처만: Verda(이력 API 없음, 하루 중 변동), AWS·Nebius 스팟(이력 API에서 새 기록만 이어 적재). 나머지는 최근 10일 변동이 없어 하루 1번. `--hourly`의 동작은 collector README.

@@ -37,7 +37,7 @@ def dagbag():
 
 def test_dags_import(dagbag):
     assert dagbag.import_errors == {}
-    assert sorted(dagbag.dags) == sorted([*EXPECTED, "gpu_fx_krw"])
+    assert sorted(dagbag.dags) == sorted([*EXPECTED, "gpu_fx_krw", "gpu_krw_hourly"])
 
 
 @pytest.mark.parametrize("dag_id", sorted(EXPECTED))
@@ -72,6 +72,15 @@ def test_fx_krw_dag(dagbag):
     check = dag.get_task("check_failures")
     assert check.upstream_task_ids == {"collect_fx", "convert_krw", "notify_summary"}
     assert check.trigger_rule == "one_failed" and check.retries == 0 and not check.on_failure_callback
+
+
+def test_krw_hourly_dag(dagbag):
+    dag = dagbag.dags["gpu_krw_hourly"]
+    assert dag.timetable.summary == "50 * * * *"
+    assert dag.catchup is False and dag.max_active_runs == 1
+    assert [t.task_id for t in dag.tasks] == ["convert_krw"]                  # 환율 수집 없이 환산만
+    convert = dag.get_task("convert_krw")
+    assert convert.command == ["convert", "krw"] and convert.retries == 1
 
 
 @pytest.mark.parametrize("code, error", [(1, AirflowException), (2, AirflowException), (75, AirflowException),
