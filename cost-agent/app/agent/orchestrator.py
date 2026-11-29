@@ -443,7 +443,7 @@ class CostAgent(SheetFlow):
             FieldSpec(name="target_rate", label="목표 마진 (%)", value=20, hint="제안값 20%: 같은 보고서의 목표 마진 예시"),
             self._inhouse_field(s),
             FieldSpec(name="interest_rate_type", label="금융비용 (금리)", type="select", value=rate_type,
-                      hint="투자금 이자. 적용하지 않으면 보고서에 '금융비용 미반영'으로 표시돼요",
+                      hint="투자금에 붙는 이자예요. 적용하지 않으면 보고서에 '금융비용 미반영'으로 표시돼요",
                       options=[Option(value="NOT_APPLIED", label="적용 안 함"), Option(value="ASSUMED", label="가정"),
                                Option(value="ACTUAL_LOAN", label="실제 대출")]),
             FieldSpec(name="annual_interest_rate", label="연 금리 (%)", required=False, value=rate_value,
