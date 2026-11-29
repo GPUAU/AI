@@ -105,7 +105,7 @@ def interpret(doc: ExtractedDocument, mapping: DocumentMapping, meta: BillMeta,
         sheet0 = ref0.split("!")[0]
         h = heads.get(sheet0, {})
         if note(InterpCode.GROSS_COLUMN,
-                f"'{h.get(old, '')}' 열은 부가세·수량·단가 열이라 '{h.get(new, '')}' 열을 원가로 썼어요",
+                f"'{h.get(old, '')}' 열은 공급가액이 아닌 열(부가세·합계·수량·단가)이라 '{h.get(new, '')}' 열을 원가로 썼어요",
                 [ref for ref, _, _ in moved]):
             for ref, _, col in moved:
                 maps[ref] = maps[ref].model_copy(update={"amount_col": col})

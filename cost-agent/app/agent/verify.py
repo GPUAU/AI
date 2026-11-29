@@ -21,7 +21,7 @@ def _risk_conditions(s) -> list[tuple[str, str]]:
     if (a.get("grades") or {}).get("acquisition_amount") == "예시값":
         out.append(("acq_example", "서버·GPU 취득비가 리포트 예시값이에요 — 견적서 값으로 바꿔야 해요"))
     if not (s.approval and s.approval.interest_applied):
-        out.append(("no_financing", "금융비용(이자)이 원가에 반영되지 않았어요 — 마진이 실제보다 높게 보일 수 있어요"))
+        out.append(("no_financing", "금융비용(이자)이 원가에 반영되지 않아 마진이 실제보다 높게 보일 수 있어요"))
     for b in list(getattr(s.draft, "bench", []) if s.draft else []) + list(s.checks):
         out.append((f"bench:{b.code}", f"업계 기준선 경고: {b.message}"))
     for g, rec in s.missing_answers.items():
