@@ -1,0 +1,63 @@
+# query-agent 배포: OIDC(gha-u1-3) → ECR(teams/u1-3/app:query-agent-<sha>) push → 매니페스트 적용 → rollout 확인.
+# cost-agent-deploy.yml과 같은 방식이다. 스키마 설명서(collector)가 바뀌어도 다시 배포한다(이미지에 들어간다).
+# runner: AI 레포 self-hosted(u1-3 라벨, 캠퍼스 Mac). EKS API가 캠퍼스 IP만 받아 캠퍼스에서 돌아야 한다.
+# 뷰 정의(agent_views.sql)가 바뀌어도 이미지만 다시 만든다. RDS 적용은 사람이 한다(query-agent/README.md 배포 절).
+name: query-agent-deploy
+on:
+  push:
+    branches: [main]
+    paths:
+      - "query-agent/app/**"
+      - "query-agent/sql/**"
+      - "query-agent/pyproject.toml"
+      - "query-agent/Dockerfile"
+      - "query-agent/.dockerignore"
+      - "query-agent/k8s/**"
+      - "collector/src/gpu_collector/sql/agent_views.md"
+      - "collector/src/gpu_collector/sql/agent_views.sql"
+      - ".github/workflows/query-agent-deploy.yml"
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+concurrency:
+  group: query-agent-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: [self-hosted, u1-3]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::430986759212:role/gha-u1-3
+          aws-region: ap-northeast-2
+      # runner 서비스 plist에 SessionCreate가 있으면 키체인을 못 열어 실패한다(-25308) → airflow/README.md
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Build & push (linux/amd64)
+        run: |
+          set -o pipefail
+          IMAGE=${{ steps.ecr.outputs.registry }}/teams/u1-3/app:query-agent-${{ github.sha }}
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          # ECR 태그는 덮어쓸 수 없다(IMMUTABLE). 같은 커밋을 다시 배포하면 빌드·push를 건너뛴다
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "이미 있는 이미지: $IMAGE (push 생략)"
+            exit 0
+          fi
+          if ! docker buildx build --platform linux/amd64 \
+              --build-context schema=collector/src/gpu_collector/sql \
+              -t "$IMAGE" --push query-agent 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+            if grep -qiE "already exists|immutable" "$RUNNER_TEMP/build.log"; then
+              echo "::notice::이미 있는 태그라 push 생략: $IMAGE"
+            else
+              exit 1
+            fi
+          fi
+      - name: Deploy
+        run: |
+          aws eks update-kubeconfig --name skala-us --region ap-northeast-2 --kubeconfig "$RUNNER_TEMP/kubeconfig"
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          sed "s|IMAGE_PLACEHOLDER|$IMAGE|g" query-agent/k8s/query-agent.yaml | kubectl apply -f -
+          kubectl -n u1-3 rollout status deployment/query-agent --timeout=10m
