@@ -158,8 +158,8 @@ MCP 구성 요소 (Resource / Tool / Prompt)
 | `schema://agent/views`, `schema://agent/view/{name}` | Resource | 조회성, 천천히 바뀜. Tool로 두면 "일단 Tool" 안티패턴 |
 | `validate_sql(sql)` | Tool (읽기 전용) | 규칙 검사 결과(통과/이유). DB에 가지 않는다 |
 | `run_query(sql)` | Tool (읽기 전용) | 결과가 시점마다 다르다. 안에서 한 번 더 검증 |
-| `search_templates(question)` | Tool (읽기 전용) | 벡터 검색, 동적 결과 |
-| `save_template(...)` | Tool (쓰기) | 동작. `--readonly`에서는 노출하지 않음 |
+| `search_templates(question, context)` | Tool (읽기 전용) | 값 가림·임베딩·벡터 검색을 서버 안에서. 결과에 임베딩 토큰·시간을 같이 돌려준다 |
+| `save_template(question, context, sql_template, example_sql)` | Tool (쓰기) | 실행된 SQL을 다시 검증한 뒤 pending 저장. `--readonly`에서는 노출하지 않음 |
 | 전용 도구(예: `market_price`, `cheapest_provider`) | Tool (읽기 전용) | BE API 또는 검증된 SQL. BE에 있는 지표는 정의가 BE 한 곳에 있다 |
 | 개발자용 분석 템플릿(예: GPU 가격 비교) | Prompt | 사용자가 골라 부르는 템플릿 |
 
@@ -315,19 +315,24 @@ RDS 현황 (2026-11-29 확인)
 | `embedding` | `question_masked`의 임베딩 벡터 |
 | `sql_template` | `... WHERE model_name = :model AND provider_name = :provider AND commitment_months = :months` |
 | `views` | `["agent.offer_latest"]` (스키마 노드가 코드로 추출) |
-| `key_conditions` | `{"contract_type": "commitment", "aggregate": "none"}` |
-| `sql_hash` | `sql_template`(값 대신 빈칸)의 정규화 해시. 유일키, `ON CONFLICT DO NOTHING` |
+| `key_conditions` | `{"contract_type": "commitment", "currency": "USD", "filters": ["model", "provider"]}` |
+| `sql_hash` | `sql_template`의 pglast fingerprint(값과 무관) + `key_conditions`. 유일키, `ON CONFLICT DO NOTHING`. fingerprint는 `'spot'` 같은 상수도 지워 조건을 붙인다 |
 | `status` | `pending` → `approved` |
 
 검색 순서
 
-1. 새 질문의 값을 빈칸으로 바꾼다. 모델명·사업자명은 `gpu_model`·`provider` 목록으로, 기간은 단위를 맞춘 뒤("3년"→36개월) `{months}개월`로 코드가 바꾼다.
+1. 새 질문의 값을 빈칸으로 바꾼다. 모델명·사업자명은 `gpu_model`·`provider` 테이블 목록으로, 국가(이름·ISO 코드), 리전 코드, 기간("3년", "일주일"), GPU 수는 패턴으로 코드가 바꾼다.
 2. 임베딩해서 approved 템플릿과 거리를 잰다.
-3. 유사도 기준값을 넘는 후보 중 `key_conditions`(계약 유형·집계 종류 등)가 질문과 같은 것만 "맞음"으로 본다. 질문 쪽 조건은 라우터가 구조화 출력으로 뽑은 `context`를 쓴다. "온디맨드 가격"과 "스팟 가격"은 문장이 거의 같아 벡터만으로는 구분되지 않기 때문이다.
+3. `key_conditions`(계약 유형·통화·거른 조건 종류)가 같은 템플릿 중 유사도 기준값을 넘는 것만 "맞음"으로 본다(조건은 SQL에서 먼저 거른다). 질문 쪽 조건은 라우터가 구조화 출력으로 뽑은 `context`를 쓴다. "온디맨드 가격"과 "스팟 가격"은 문장이 거의 같아 벡터만으로는 구분되지 않기 때문이다.
 4. 없으면 "맞는 템플릿 없음" → 스키마 노드가 LLM으로 뷰를 고르는 경로.
 
 - 값을 빼고 벡터화하는 이유: 템플릿이 재사용하는 것은 질문의 모양이다. 값이 섞이면 구조가 같은데 모델명만 다른 질문이 멀어지고, 모델명이 같다는 이유로 엉뚱한 템플릿이 가까워진다.
-- 임베딩 모델 호출이 질문당 1번 는다(OpenAI 임베딩).
+- 임베딩 모델 호출이 질문당 1번 는다(OpenAI 임베딩, `EMBEDDING_MODEL`). 미적중 뒤 저장할 때는 검색 때 벡터를 다시 쓴다.
+- 임베딩은 MCP 서버가 한다. 도구가 질문만 받으면 되고, 개발 도구·Slack도 같은 도구로 검색한다. 같은 컨테이너의 자식 프로세스라 키를 나눠도 이득이 작다. 넘기는 키는 임베딩용 OpenAI 키뿐(LLM 모델·추적 키 없음).
+- MCP 쪽 임베딩은 LangSmith 트리 밖이라 도구 결과로 토큰·시간을 받아 그래프가 집계한다.
+- 벡터 차원은 고정하지 않고 `embedding_model`을 같이 저장해 같은 모델끼리만 검색한다. 모델을 바꾸면 `template_admin reembed`.
+- 유사도 기준값은 0.85(`TEMPLATE_MIN_SIMILARITY`). 집계 종류(최저·평균·범위)는 조건에 넣지 않고 문장 유사도에 맡긴다. 실제로 "미국 H100 온디맨드 최저가" 템플릿에 "미국에서 B200 온디맨드 최저가 사업자"가 0.95로 맞았다.
+- 승인은 `template_admin approve`(사람 확인) 또는 `approve-from-eval`(평가에서 정답과 맞은 문항의 템플릿).
 - 템플릿이 수십 개 수준이면 pgvector 없이 파이썬 메모리에서 유사도를 계산해도 된다. 로컬 DB도 pgvector가 있다. 도구 인터페이스는 같아 그래프는 바뀌지 않는다.
 
 ## Streaming
@@ -355,7 +360,7 @@ RDS 현황 (2026-11-29 확인)
 
 관측
 
-- LangSmith 추적. 환경변수 이름은 cost-agent와 같고(`LANGSMITH_API_KEY`가 있으면 켜짐, 프로젝트 `gpuau-query-agent`), 가림은 하지 않는다. 민감 입력은 그래프 전에 막고 나머지는 공개 가격 질문이라, 가리면 질문·SQL을 추적에서 볼 수 없어 디버깅·평가에 못 쓴다. LangGraph 자동 추적 + OpenAI 클라이언트 `wrap_openai`. MCP 자식 프로세스에는 DB 설정만 넘긴다(LLM·추적 키 없음).
+- LangSmith 추적. 환경변수 이름은 cost-agent와 같고(`LANGSMITH_API_KEY`가 있으면 켜짐, 프로젝트 `gpuau-query-agent`), 가림은 하지 않는다. 민감 입력은 그래프 전에 막고 나머지는 공개 가격 질문이라, 가리면 질문·SQL을 추적에서 볼 수 없어 디버깅·평가에 못 쓴다. LangGraph 자동 추적 + OpenAI 클라이언트 `wrap_openai`. MCP 자식 프로세스에는 DB 설정과 임베딩 설정만 넘긴다(LLM 모델·추적 키 없음).
 - metadata: `thread_id`, `stream_id`, 경로(도구/템플릿/생성/거절), `template_id`, `prompt_version`, 모델, 재시도 횟수.
 - 질의 로그(질문·경로·SQL·성공 여부)는 stdout 구조화 로그로도 남긴다.
 
