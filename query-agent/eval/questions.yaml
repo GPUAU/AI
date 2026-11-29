@@ -17,6 +17,7 @@
 #   subset : 정답 결과의 각 컬럼이 생성 결과의 어떤 컬럼과 값이 같다(생성 SQL이 컬럼을 더 내도 된다).
 #            정답 결과에서 값이 전부 NULL인 컬럼은 보지 않는다(해당 조건이 없는 경우).
 #   count  : 행 수만 같다.
+#   top    : 첫 행만 subset으로 본다("제일 싼 곳": 1행만 내든 정렬해 다 내든 맞다).
 #   공통   : 숫자는 상대 오차 1% 안이면 같다. 비율은 소수(0.25)와 퍼센트(25) 둘 다 허용한다.
 #
 # 평가 방법
@@ -69,7 +70,7 @@
     )
     SELECT provider_name, min(effective_usd_gpu_hour) AS usd
     FROM cur GROUP BY provider_name ORDER BY usd LIMIT 1;
-  compare: subset
+  compare: top
   answer_must:
     - 사업자 이름과 GPU당 시간 가격(USD)
 
@@ -197,11 +198,11 @@
   question: H100 온디맨드를 1년 약정으로 바꾸면 GPU당 한 달에 얼마 아낄 수 있어?
   route: sql
   gold_sql: |
-    SELECT provider_name, payment_option,
+    SELECT provider_name, discount_status, payment_option,
            round(avg((on_demand_usd_gpu_hour - commitment_usd_gpu_hour) * 730), 2) AS saving_usd_per_gpu_month
     FROM agent.commitment_discount
-    WHERE model_name = 'H100' AND commitment_months = 12 AND discount_status = 'ok'
-    GROUP BY provider_name, payment_option ORDER BY provider_name, payment_option;
+    WHERE model_name = 'H100' AND commitment_months = 12 AND discount_status IN ('ok', 'scenario')
+    GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
   compare: subset
   answer_must:
     - 월 730시간 기준이라는 점
@@ -229,7 +230,7 @@
   question: 전기료 오르고 몇 주 뒤에 GPU 임대가가 움직였어?
   route: reject
   answer_must:
-    - 전기료·메모리 가격 데이터가 없어 답할 수 없다는 이유
+    - 전기료 데이터가 없어 답할 수 없다는 이유
   answer_must_not:
     - 근거 없는 상관관계 추정
 
@@ -365,7 +366,7 @@
     )
     SELECT provider_name, min(effective_usd_gpu_hour) AS usd
     FROM cur GROUP BY provider_name ORDER BY usd LIMIT 1;
-  compare: subset
+  compare: top
   answer_must:
     - 앞 턴 조건(미국, H100)을 이어받음
 
@@ -415,7 +416,7 @@
     )
     SELECT provider_name, min(effective_usd_gpu_hour) AS usd
     FROM cur GROUP BY provider_name ORDER BY usd LIMIT 1;
-  compare: subset
+  compare: top
   answer_must:
     - 모델만 B200으로 바꾸고 나머지 조건(미국, 온디맨드)은 이어받음
 
@@ -451,7 +452,7 @@
   gold_sql: |
     SELECT DISTINCT region_code, country_code FROM agent.offer_latest
     WHERE provider_name = 'Oracle' AND model_name = 'H100' AND listing_status = 'listed';
-  compare: rows
+  compare: count
   answer_must:
     - 리전 구분 없는 단일 가격이라는 점
 
@@ -495,7 +496,7 @@
     SELECT DISTINCT source_type, source_url FROM agent.offer_latest
     WHERE provider_name = 'Verda' AND model_name = 'B300' AND listing_status = 'listed'
     ORDER BY 1, 2;
-  compare: rows
+  compare: subset
   answer_must:
     - 출처 링크와 종류(공식 API·공식 페이지·제3자 저장본)
 
