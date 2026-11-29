@@ -7,6 +7,7 @@ import psycopg
 import pytest
 from mcp import Client
 
+from app import db
 from app.config import Settings
 from app.mcp_server import build_server
 
@@ -68,11 +69,26 @@ async def test_run_query_errors(settings):
         assert bad["error"]["type"] == "invalid_sql"
         missing = await call(client, "run_query", {"sql": "SELECT no_such_col FROM offer_latest"})
         assert missing["error"]["type"] == "schema"
-        slow = await call(client, "run_query", {"sql": "SELECT pg_sleep(3)"})
+        slow = await call(client, "run_query", {"sql": "SELECT count(*) FROM price_history a JOIN price_history b ON a.offer_id <> b.offer_id"})
         assert slow["error"]["type"] == "timeout"
 
 
-async def test_read_only_transaction(settings):
+async def test_pool_is_read_only(settings):
+    # 검증을 빠져나가도 DB 쪽에서 쓰기를 막는다
+    pool = db.open_pool(settings)
+    await pool.open()
+    try:
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute("SHOW transaction_read_only")
+            assert (await cur.fetchone())[0] == "on"
+            await cur.execute("SHOW search_path")
+            assert (await cur.fetchone())[0] == "agent"
+    finally:
+        await pool.close()
+
+
+async def test_array_result_is_json(settings):
     async with Client(build_server(settings)) as client:
-        r = await call(client, "run_query", {"sql": "SELECT current_setting('transaction_read_only') AS ro"})
-        assert r["rows"] == [["on"]]
+        r = await call(client, "run_query", {"sql": "SELECT contract_type, array_agg(effective_usd_gpu_hour) AS p "
+                                                    "FROM offer_latest WHERE model_name = 'H100' GROUP BY 1"})
+        assert r["ok"] and isinstance(r["rows"][0][1][0], float)

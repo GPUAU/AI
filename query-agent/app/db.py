@@ -29,6 +29,8 @@ def open_pool(settings: Settings) -> AsyncConnectionPool:
 
 
 def to_json(value):
+    if isinstance(value, (list, tuple)):  # array_agg 결과
+        return [to_json(v) for v in value]
     if isinstance(value, Decimal):
         return float(value)
     if isinstance(value, (date, datetime)):
@@ -39,7 +41,7 @@ def to_json(value):
 async def run_query(pool: AsyncConnectionPool, sql: str, max_rows: int = 100) -> dict:
     verdict = validate_sql(sql)  # 마지막 방어선: 개발 도구가 직접 불러도 검증한다
     if not verdict.ok:
-        return {"ok": False, "error": {"type": "invalid_sql", **verdict.to_dict()}}
+        return {"ok": False, "error": {"type": "invalid_sql", "reason": verdict.reason, "message": verdict.message}}
 
     wrapped = f"SELECT * FROM ({verdict.sql}) AS _q LIMIT {max_rows + 1}"
     started = time.monotonic()
