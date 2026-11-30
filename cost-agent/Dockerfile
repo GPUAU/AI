@@ -7,6 +7,9 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY app ./app
 RUN pip install --no-cache-dir ".[ocr]" && useradd -u 10001 -m agent && mkdir -p /data/templates && chown -R agent /data
+# OCR 한국어 인식 모델은 처음 쓸 때 내려받는다. 실행 사용자(10001)는 패키지 폴더에 쓸 수 없어 운영에서 PermissionError가 났다
+# → 이미지를 만들 때 미리 받아 둔다 (받지 못하면 빌드 실패).
+RUN python -m app.ocr
 USER 10001
 EXPOSE 8000
 CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

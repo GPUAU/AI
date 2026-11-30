@@ -6,9 +6,13 @@
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
 from typing import Protocol
 
 from .pdfread import Word
+
+log = logging.getLogger(__name__)
 
 RENDER_DPI = 200
 DARK_MEAN = 0.45  # 회색조 평균 밝기(0~1)가 이보다 낮으면 짙은 배경으로 보고 반전
@@ -57,10 +61,46 @@ def engine_from_settings(engine: str) -> OcrEngine | None:
     """'off'이거나 패키지가 없으면 None (스캔 페이지는 안내와 함께 거절된다)."""
     if (engine or "").lower() != "rapidocr":
         return None
+    if not model_ready():  # 모델이 없으면 첫 OCR에서 내려받다 권한 오류가 난다 → 'OCR 필요' 안내로 거절되게 None
+        log.error("OCR 한국어 인식 모델이 이미지에 없습니다 (Dockerfile의 'python -m app.ocr' 단계 확인)")
+        return None
     try:
         return RapidOcrEngine()
     except Exception:  # noqa: BLE001 - 설치 안 됨·모델 없음
         return None
+
+
+KOREAN_REC_MODEL = "korean_PP-OCRv5_rec_mobile.onnx"
+
+
+def model_dir() -> Path | None:
+    try:
+        import rapidocr
+    except ImportError:
+        return None
+    return Path(rapidocr.__file__).parent / "models"
+
+
+def model_ready() -> bool:
+    """한국어 인식 모델이 패키지 폴더에 있는지. RapidOCR은 처음 쓸 때 내려받는데, 실행 사용자(10001)는 그 폴더에 쓸 수 없다."""
+    d = model_dir()
+    return d is not None and (d / KOREAN_REC_MODEL).is_file()
+
+
+def warm_up() -> None:
+    """이미지를 만들 때 한 번 (Dockerfile): 글자가 있는 작은 그림을 읽혀 인식 모델까지 내려받아 둔다."""
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (320, 80), "white")
+    ImageDraw.Draw(im).text((12, 28), "1,234,000", fill="black")
+    RapidOcrEngine().words_raw(im)
+    if not model_ready():
+        raise SystemExit(f"OCR 모델을 받지 못했습니다: {KOREAN_REC_MODEL} 없음 ({model_dir()})")
+    print(f"OCR 모델 준비됨: {model_dir()}")
+
+
+if __name__ == "__main__":
+    warm_up()
 
 
 def page_image(pdf_bytes: bytes, page_index: int, dpi: int = RENDER_DPI):
