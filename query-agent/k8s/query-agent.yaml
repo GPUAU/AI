@@ -1,9 +1,9 @@
 # 가격 질의 에이전트(query-agent). FE nginx의 /query/ 가 http://query-agent.u1-3.svc.cluster.local:8000 으로 넘긴다.
 # 이미지: IMAGE_PLACEHOLDER 를 실제 이미지로 바꿔 적용한다(.github/workflows/query-agent-deploy.yml).
-# Secret은 새로 만들지 않고 있는 것을 쓴다. 값은 Git에 넣지 않는다.
+# Secret 값은 Git에 넣지 않는다. 배포 역할(gha-u1-3)은 Secret을 못 만들어 개인 kubeconfig로 먼저 만든다(query-agent/README.md).
 #   rds-credentials(DATABASE_URL): Airflow와 같은 RDS 접속. 읽기 전용 역할을 받으면 바꾼다(설계 문서 DB 역할)
 #   cost-agent-openai(OPENAI_API_KEY): LLM과 템플릿 임베딩
-#   cost-agent-langsmith(LANGSMITH_API_KEY): 선택. 없으면 추적만 꺼진다. 프로젝트는 gpuau-query-agent로 나뉜다
+#   query-agent-langsmith(LANGSMITH_API_KEY): 선택. 없으면 추적만 꺼진다. 프로젝트는 gpuau-query-agent
 # 처음 적용한 뒤 Pod 안에서 agent 뷰와 query_agent 테이블을 만든다(query-agent/README.md 배포 절). 템플릿 테이블이 없으면 템플릿 없이 답한다.
 apiVersion: apps/v1
 kind: Deployment
@@ -59,7 +59,7 @@ spec:
             - name: LANGSMITH_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: cost-agent-langsmith
+                  name: query-agent-langsmith
                   key: LANGSMITH_API_KEY
                   optional: true
           resources:

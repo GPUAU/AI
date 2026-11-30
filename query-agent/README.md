@@ -45,12 +45,18 @@ uv run pytest -q
 
 처음 한 번:
 
-1. 배포한다. `/health`는 MCP 자식만 보므로 뷰가 없어도 Pod는 뜬다(FE를 붙이기 전에 2·3을 마친다).
-2. RDS에 agent 뷰를 만든다(사설 RDS라 Pod 안에서). 한 트랜잭션으로 지우고 다시 만들어 적용 중에도 뷰가 비지 않는다.
+1. Secret: `rds-credentials`(DB)·`cost-agent-openai`(LLM·임베딩)는 있는 것을 쓴다. `query-agent-langsmith`(선택, 없으면 추적만 꺼짐)는 배포 전에 개인 kubeconfig로 만든다(배포 뒤에 만들면 `kubectl -n u1-3 rollout restart deployment/query-agent`):
+   ```bash
+   read -rs LANGSMITH_API_KEY   # 키를 붙여 넣는다(화면·셸 기록에 남지 않음)
+   KUBECONFIG=~/.kube/u1-3.yaml kubectl -n u1-3 create secret generic query-agent-langsmith \
+     --from-literal=LANGSMITH_API_KEY="$LANGSMITH_API_KEY"
+   unset LANGSMITH_API_KEY      # 남아 있으면 로컬 실행 때 .env를 가린다
+   ```
+2. 배포한다. `/health`는 MCP 자식만 보므로 뷰가 없어도 Pod는 뜬다(FE를 붙이기 전에 3·4를 마친다).
+3. RDS에 agent 뷰를 만든다(사설 RDS라 Pod 안에서). 한 트랜잭션으로 지우고 다시 만들어 적용 중에도 뷰가 비지 않는다.
    `kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin views`
    뷰 정의(`collector/src/gpu_collector/sql/agent_views.sql`)를 바꿨을 때도 배포 뒤 같은 명령을 다시 친다.
-3. 템플릿 테이블: `kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin init`. 없어도 템플릿 없이 답한다.
-4. Secret은 새로 만들지 않는다: `rds-credentials`(DB), `cost-agent-openai`(LLM·임베딩), `cost-agent-langsmith`(선택).
+4. 템플릿 테이블: `kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin init`. 없어도 템플릿 없이 답한다.
 
 로컬 이미지 확인:
 
@@ -59,5 +65,7 @@ docker buildx build --load --build-context schema=collector/src/gpu_collector/sq
 docker run --rm -p 8000:8000 -e OPENAI_API_KEY -e OPENAI_MODEL -e EMBEDDING_MODEL \
   -e QUERY_DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5435/gpu_erd query-agent:dev
 ```
+
+되돌리기: 앱은 `kubectl -n u1-3 rollout undo deployment/query-agent`. DB는 새로 만든 스키마만 지우면 된다(`DROP SCHEMA agent, agent_internal, query_agent CASCADE`, public·airflow는 그대로).
 
 개발 도구(MCP Inspector·Claude Code)는 `kubectl exec -i -n u1-3 deploy/query-agent -- python -m app.mcp_server --readonly`로 붙는다. 템플릿 승인도 같은 방식(`python -m app.template_admin list|approve`).
