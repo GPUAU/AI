@@ -195,9 +195,13 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
     turns = [t["question"] for t in item["turns"]] if "turns" in item else [item["question"]]
     started = time.monotonic()
     answers, saved_templates, template_hits = [], [], []
+    first_token = None  # 마지막 턴에서 첫 답변 토큰까지(화면 체감 지연)
     for q in turns:
-        events = [e async for e in ask(graph, f"{run_id}-{item['id']}", q,
-                                       metadata={"eval_run": run_id, "eval_id": item["id"]})]
+        turn_started, events, first_token = time.monotonic(), [], None
+        async for e in ask(graph, f"{run_id}-{item['id']}", q, metadata={"eval_run": run_id, "eval_id": item["id"]}):
+            if e["type"] == "token" and first_token is None:
+                first_token = round(time.monotonic() - turn_started, 1)
+            events.append(e)
         answers.append(next(e["answer"] for e in reversed(events) if e["type"] == "answer"))
         saved_templates = [e["id"] for e in events if e["type"] == "template_saved"]  # 채점하는 마지막 턴 것만
         template_hits += [e["id"] for e in events if e["type"] == "template"]
@@ -213,7 +217,7 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
 
     out = {"id": item["id"], "question": turns[-1], "expected_route": expected, "route": route,
            "route_ok": route in expected, "sql": sql, "retries": retries, "answer": final["answer"],
-           "seconds": round(elapsed, 1), "usage": acc, "saved_templates": saved_templates,
+           "seconds": round(elapsed, 1), "first_token": first_token, "usage": acc, "saved_templates": saved_templates,
            "template_hits": template_hits}  # acc는 심사가 끝날 때까지 채워진다
 
     if item.get("gold_sql") and route == "sql":
@@ -283,6 +287,7 @@ def report(meta: dict, results: list) -> str:
     done = [r for r in results if r["status"] != "보류" and "error" not in r]
     tokens = [sum(t["tokens"] for k, t in r["usage"].items() if k != "judge") for r in results if "usage" in r]
     secs = [r["seconds"] for r in results if "seconds" in r and r.get("route") == "sql"]
+    ft = [r["first_token"] for r in results if r.get("first_token") is not None and r.get("route") == "sql"]
     by_status = {s: sum(r["status"] == s for r in results) for s in ("통과", "실패", "보류", "오류")}
     lines = [f"# query-agent 평가 {meta['run_id']}", "",
              f"모델 `{meta['model']}` (라우터 `{meta['router_model']}`, 심사 `{meta.get('judge_model', meta['model'])}`), "
@@ -293,6 +298,7 @@ def report(meta: dict, results: list) -> str:
              f"| SQL 결과 | {rate(done, 'sql_ok')} |",
              f"| 답변 기준 | {rate(done, 'answer_ok')} |",
              f"| SQL 질문 지연 | 평균 {sum(secs) / len(secs):.1f}초, 최대 {max(secs):.1f}초 |" if secs else "| SQL 질문 지연 | - |",
+             f"| SQL 질문 첫 토큰 | 평균 {sum(ft) / len(ft):.1f}초 |" if ft else "| SQL 질문 첫 토큰 | - |",
              f"| 토큰(심사 제외) | 합계 {sum(tokens):,}, 문항 평균 {sum(tokens) // max(len(tokens), 1):,} |",
              f"| 템플릿 | 적중 {sum(bool(r.get('template_hits')) for r in results)}문항, "
              f"새로 저장 {sum(len(r.get('saved_templates', [])) for r in results)}개 |", "",
