@@ -47,6 +47,7 @@ agy 검토 5차례에서 찾았다. 막힌 SQL은 이유와 고칠 방법을 LLM
 | OpenAI 401 (`.env`에 새 키를 넣었는데) | `~/.zshrc`가 예전 키를 export. 로더는 있는 env를 덮지 않음(배포 Secret 우선) | 로컬은 `env -u OPENAI_API_KEY`로 실행. `~/.zshrc` 정리 필요 | — |
 | 테스트 15개가 갑자기 건너뜀 | 설정 테스트가 가짜 DB 주소를 프로세스 env에 남김 | 테스트에서 `os.environ`을 따로 둠 | 1cffa9e |
 | Inspector가 서버를 못 띄움(ENOENT) | zsh는 `$S`를 단어로 안 나눔 | venv python 경로를 직접 넘김 | — |
+| Inspector로 운영 Pod에 붙으면 도구가 안 보임 | Inspector가 명령 속 `--`를 먹어 kubectl이 `python -m`의 `-m`을 제 옵션으로 읽고 실패(연결 즉시 끊김) | `query-agent/scripts/mcp-eks.sh`로 감쌈 | — |
 
 ## 그래프
 
