@@ -64,7 +64,8 @@ def to_client(e: dict) -> list[dict]:
     if t in ("template", "sql", "result", "token"):
         return [e]
     if t == "answer":
-        meta = {k: e.get(k) for k in ("route", "path", "row_count", "truncated")} | {"notes": e.get("notes") or []}
+        meta = {k: e.get(k) for k in ("route", "path", "row_count", "truncated", "collected_at", "sources_truncated")} | \
+            {"notes": e.get("notes") or [], "sources": e.get("sources") or []}
         return [{"type": "metadata", **meta}, {"type": "done", "route": e["route"], "answer": e["answer"]}]
     return []
 

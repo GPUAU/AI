@@ -128,11 +128,11 @@ RESPONSE_SCHEMA = {
                 "properties": {
                     "ref": {"type": "string"},
                     "role": {"type": "string", "enum": [r.value for r in LineRole]},
-                    "item_type": _enum([i.value for i in ItemType if i != ItemType.FINANCING]),
+                    "item_type": _enum([i.value for i in ItemType]),
                     "amount_col": {"type": ["integer", "null"]},
                     "included_items": {
                         "type": "array",
-                        "items": {"type": "string", "enum": [i.value for i in ItemType if i != ItemType.FINANCING]},
+                        "items": {"type": "string", "enum": [i.value for i in ItemType]},
                     },
                     "period": _enum([p.value for p in Period]),
                     "confidence": {"type": "number"},

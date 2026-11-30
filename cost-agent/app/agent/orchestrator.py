@@ -415,16 +415,6 @@ class CostAgent(SheetFlow):
                 fx_value, fx_hint = float(fx["rate"]), f"한국수출입은행 {fx.get('referenceDate', '')} 기준 (BE 환율 API)"
         except BackendError:
             pass
-        # 금리 가정: 한국은행 공시 금리(BE)를 제안값으로. 없으면 예전처럼 '적용 안 함'
-        rate_type, rate_value, rate_hint = "NOT_APPLIED", None, "예: 5"
-        try:
-            ir = self.backend.latest_interest()
-            if ir:
-                rate_type, rate_value = "ASSUMED", float(ir["annualRatePercent"])
-                rate_hint = (f"한국은행 ECOS {ir.get('seriesName', '회사채(3년, AA-)')} {ir.get('referenceDate', '')} 기준 공시 금리"
-                             " · 실제 차입 금리가 있으면 바꾸세요")
-        except (BackendError, KeyError, TypeError, ValueError):
-            pass
         needs_fx = any(c.currency == Currency.KRW for c in s.draft.cost_items) or any(
             v.get("currency") == "KRW" for v in s.missing_answers.values())
         g = s.goal
@@ -445,12 +435,6 @@ class CostAgent(SheetFlow):
                       options=[Option(value="REVENUE_MARGIN", label="매출 기준 이익률"), Option(value="COST_MARKUP", label="원가 가산율")]),
             FieldSpec(name="target_rate", label="목표 마진 (%)", value=20, hint="제안값 20%: 같은 보고서의 목표 마진 예시"),
             self._inhouse_field(s),
-            FieldSpec(name="interest_rate_type", label="금융비용 (금리)", type="select", value=rate_type,
-                      hint="투자금에 붙는 이자예요. 적용하지 않으면 보고서에 '금융비용 미반영'으로 표시돼요",
-                      options=[Option(value="NOT_APPLIED", label="적용 안 함"), Option(value="ASSUMED", label="가정"),
-                               Option(value="ACTUAL_LOAN", label="실제 대출")]),
-            FieldSpec(name="annual_interest_rate", label="연 금리 (%)", required=False, value=rate_value,
-                      show_for=["ASSUMED", "ACTUAL_LOAN"], hint=rate_hint),
         ]
         if needs_fx:
             fields.append(FieldSpec(name="fx_krw_per_usd", label="환율 (원/달러)", value=fx_value, hint=fx_hint))
@@ -499,17 +483,6 @@ class CostAgent(SheetFlow):
             raise AgentError("필수 값을 모두 숫자로 입력하세요.") from exc
         if not a["model_id"] or a["model_id"] == "None" or a["gpu_count"] <= 0 or not 0 < a["utilization"] <= 1:
             raise AgentError("GPU 모델, GPU 수(1 이상), 가동률(0~100%)을 확인하세요.")
-        a["interest_rate_type"] = v.get("interest_rate_type") or "NOT_APPLIED"
-        if a["interest_rate_type"] not in ("NOT_APPLIED", "ASSUMED", "ACTUAL_LOAN"):
-            raise AgentError("금리 종류를 선택지에서 골라 주세요.")
-        a["annual_interest_rate"] = None
-        if a["interest_rate_type"] != "NOT_APPLIED":
-            try:
-                a["annual_interest_rate"] = float(v.get("annual_interest_rate")) / 100
-            except (TypeError, ValueError) as exc:
-                raise AgentError("연 금리를 0 이상의 숫자로 입력하세요.") from exc
-            if a["annual_interest_rate"] < 0:
-                raise AgentError("연 금리를 0 이상의 숫자로 입력하세요.")
         raw = v.get("inhouse_annual")
         try:
             a["inhouse_annual"] = 0.0 if raw in (None, "") else float(raw)
@@ -583,8 +556,7 @@ class CostAgent(SheetFlow):
             model_id=a["model_id"], gpu_count=a["gpu_count"], acquisition_amount=a["acquisition_amount"],
             acquisition_currency=Currency(a["acquisition_currency"]), depreciation_years=a["depreciation_years"],
             utilization=a["utilization"], pricing_method=a["pricing_method"], target_rate=a["target_rate"],
-            fx_krw_per_usd=a.get("fx_krw_per_usd"),
-            interest_rate_type=a.get("interest_rate_type", "NOT_APPLIED"), annual_interest_rate=a.get("annual_interest_rate"))
+            fx_krw_per_usd=a.get("fx_krw_per_usd"))
 
     def _do_simulate(self, s: AgentSession) -> bool:
         """BE 원가 계산. 실패하면 가정값을 미확정으로 돌리고 False."""
@@ -602,7 +574,7 @@ class CostAgent(SheetFlow):
             return False
         r = s.simulation
         self._set_checks(s, Step.SIMULATE, {"COST_PER_GPU_HOUR"}, cost_check(float(r["hourlyCost"])))
-        missing = [ITEM_KO.get(m, "조달 금리" if m == "FINANCING" else m) for m in r.get("missingItems", [])]
+        missing = [ITEM_KO.get(m, m) for m in r.get("missingItems", []) if m != "FINANCING"]
         self._log(s, Step.SIMULATE, "result",
                   f"원가 ${float(r['hourlyCost']):.3f} · 제안가 ${float(r['candidatePrice']):.3f} /GPU·시간")
         self._board(s, Step.SIMULATE, Status.WARNING if missing else Status.DONE,
@@ -777,13 +749,13 @@ class CostAgent(SheetFlow):
         cost, cand = float(r["hourlyCost"]), float(r["candidatePrice"])
         self._board(s, Step.REVIEW, Status.RUNNING)
         self._log(s, Step.REVIEW, "tool", "원가를 항목별로 나누고, 손익분기·민감도(가정을 하나씩 바꿔 원가 서버 재계산)·업계 구성비를 봅니다.")
-        rows, ok, interest = breakdown(s.request or {}, r, a.get("fx_krw_per_usd"))
+        rows, ok = breakdown(s.request or {}, r, a.get("fx_krw_per_usd"))
         for row in rows:
             row.refs = sorted({ref for it in s.final_items if it.item_type.value in row.item_types for ref in it.source_refs})
         prices = {"candidate": cand, **{f"{t.years}y": t.price for t in s.terms}}
         has_krw = any(c.currency == Currency.KRW for c in s.final_items if c.status == ItemStatus.USER_INPUT)
         sens = sensitivity(self._sim_input(s), s.final_items, self.backend.simulate, a.get("grades", {}), has_krw, cand)
-        ap = Approval(breakdown=rows, breakdown_ok=ok, interest_applied=interest,
+        ap = Approval(breakdown=rows, breakdown_ok=ok,
                       breakeven=breakeven(float(a["utilization"]), cost, prices), sensitivity=sens,
                       benchmark=benchmark_shares(rows))
         before = {(f.code, f.message): (f.reason, f.decision) for f in (s.approval.findings if s.approval else [])}
@@ -968,8 +940,6 @@ class CostAgent(SheetFlow):
                 lines.append(f"기준표 '{k}' 칸은 담당자가 이번엔 제외했어요 (불완전 원가).")
                 continue
             lines.append(f"청구서에 없던 '{k}'는 담당자 확인: {self._missing_text(v)}.")
-        if "FINANCING" in r.get("missingItems", []):
-            lines.append("조달 금리는 입력하지 않아 원가에서 빠져 있습니다 (마진이 실제보다 높게 보일 수 있음).")
         if m and m.count:
             lines.append(f"시장 공개가격 {m.count}개 기준 {m.position} (중앙값 ${m.median:.2f}).")
         if s.margin_adjusted and a.get("sources", {}).get("target_rate", "").startswith("시장 중앙값"):

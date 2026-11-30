@@ -32,7 +32,7 @@ def test_build_request_follows_be_rules(service, doc):
     acq = next(i for i in req["items"] if i["itemType"] == "ACQUISITION")
     assert acq == {"itemType": "ACQUISITION", "status": "USER_INPUT", "amount": 2_000_000,
                    "currency": "USD", "period": "ONE_TIME"}
-    assert req["assumptions"]["interestRateType"] == "NOT_APPLIED"
+    assert not {"interestRateType", "annualInterestRate"} & set(req["assumptions"])
 
 
 def test_one_time_bill_cost_is_added_to_acquisition_input():
@@ -95,15 +95,8 @@ def test_api_end_to_end(tmp_path, samples):
     assert client.post("/v1/bills", files={"file": ("big.csv", big)}).status_code == 413
 
 
-# ---------------------------------------------------------------- 2순위: 금리 (설계 §4B-2)
-def test_financing_item_sent_when_interest_assumed():
-    req = build_request([], SimulationInput(model_id="29", gpu_count=8, acquisition_amount=1e5,
-                                            interest_rate_type="ASSUMED", annual_interest_rate=0.05))
-    assert {"itemType": "FINANCING", "status": "USER_INPUT"} in req["items"]
-    assert req["assumptions"]["interestRateType"] == "ASSUMED" and req["assumptions"]["annualInterestRate"] == 0.05
-
-
-def test_not_applied_request_unchanged():
+# ---------------------------------------------------------------- 금리는 원가에 넣지 않는다 (2026-11-30)
+def test_request_has_no_interest_or_financing():
     req = build_request([], SimulationInput(model_id="29", gpu_count=8, acquisition_amount=1e5))
     assert not any(i["itemType"] == "FINANCING" for i in req["items"])
-    assert req["assumptions"]["interestRateType"] == "NOT_APPLIED" and "annualInterestRate" not in req["assumptions"]
+    assert not {"interestRateType", "annualInterestRate"} & set(req["assumptions"])

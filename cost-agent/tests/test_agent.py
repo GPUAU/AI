@@ -45,7 +45,7 @@ def fake_backend(sim_cost=2.0, seen=None):
             seen.append(body)
             rate = body["pricing"]["targetRate"]
             cand = sim_cost / (1 - rate) if body["pricing"]["method"] == "REVENUE_MARGIN" else sim_cost * (1 + rate)
-            return ok({"hourlyCost": str(sim_cost), "candidatePrice": str(cand), "missingItems": ["FINANCING"],
+            return ok({"hourlyCost": str(sim_cost), "candidatePrice": str(cand), "missingItems": [],
                        "costCompleteness": "INCOMPLETE", "warnings": []})
         return httpx.Response(404, json={"isSuccess": False})
     return BackendClient("http://be", transport=httpx.MockTransport(handler)), seen
@@ -461,32 +461,15 @@ def test_acquisition_example_and_grades(Agent, tmp_path, detailed_doc):
     s = run_to(agent, s, Step.ASSUMPTIONS)
     f = {x.name: x for x in s.question.fields}
     assert f["acquisition_amount"].value == 504 * 38_000 and "예시값" in f["acquisition_amount"].hint
-    assert [o.value for o in f["interest_rate_type"].options] == ["NOT_APPLIED", "ASSUMED", "ACTUAL_LOAN"]
-    assert f["annual_interest_rate"].show_for == ["ASSUMED", "ACTUAL_LOAN"]
+    assert not {"interest_rate_type", "annual_interest_rate"} & set(f)  # 금리는 원가에 넣지 않는다
     vals = {k: v for k, v in assumptions(gpu_count=504).items() if k != "acquisition_amount"}
     s = agent.answer(s.id, Answer(question_id=s.question.id, values=vals))
     assert s.assumptions["grades"]["acquisition_amount"] == "예시값"
     assert s.assumptions["grades"]["fx_krw_per_usd"] == "공개자료"  # 1400 == 제안값 1400.0 (숫자로 비교)
 
 
-def test_interest_requires_rate(Agent, tmp_path, doc):
-    agent = Agent(BillService(RulesMapper(), TemplateStore(tmp_path)), fake_backend()[0])
-    s = agent.start(doc("a"), Goal(model_id="29", gpu_count=32))
-    with pytest.raises(AgentError):
-        agent.answer(s.id, Answer(question_id=s.question.id, values=assumptions(interest_rate_type="ASSUMED")))
-
-
-def test_interest_sent_to_backend(Agent, tmp_path, doc):
-    backend, seen = fake_backend()
-    agent = Agent(BillService(RulesMapper(), TemplateStore(tmp_path)), backend)
-    s = agent.start(doc("a"), Goal(model_id="29", gpu_count=32))
-    agent.answer(s.id, Answer(question_id=s.question.id,
-                              values=assumptions(interest_rate_type="ASSUMED", annual_interest_rate=5)))
-    assert seen[0]["assumptions"]["annualInterestRate"] == 0.05
-
-
 # ---------------------------------------------------------------- 2순위: 승인 검토 단계 (설계 §4 ⑦)
-def real_backend(seen=None, interest_supported=True):
+def real_backend(seen=None):
     """요청으로 원가를 실제로 계산하는 가짜 BE (명세의 공식: 연간 총원가 ÷ (8760 × 가동률 × GPU 수))."""
     seen = seen if seen is not None else []
 
@@ -502,16 +485,14 @@ def real_backend(seen=None, interest_supported=True):
         usd = lambda i: (i.get("amount") or 0) / (fx if i.get("currency") == "KRW" else 1)
         ops = sum(usd(i) for i in b["items"] if i.get("period") == "YEAR" and i["status"] == "USER_INPUT")
         acq = sum(usd(i) for i in b["items"] if i["itemType"] == "ACQUISITION" and i["status"] == "USER_INPUT")
-        rate = a.get("annualInterestRate") or 0
-        applied = interest_supported and any(i["itemType"] == "FINANCING" for i in b["items"]) and rate > 0
-        annual = ops + acq / a["depreciationYears"] + (acq * rate if applied else 0)
+        annual = ops + acq / a["depreciationYears"]
         hours = 8760 * a["utilization"] * a["gpuCount"]
         cost = annual / hours
         t = b["pricing"]["targetRate"]
         cand = cost / (1 - t) if b["pricing"]["method"] == "REVENUE_MARGIN" else cost * (1 + t)
         return ok({"hourlyCost": str(cost), "candidatePrice": str(cand), "annualCost": str(annual),
-                   "billableGpuHoursPerYear": str(hours), "missingItems": [] if applied else ["FINANCING"],
-                   "appliedAssumptions": {"interestWasProvided": applied}, "costCompleteness": "COMPLETE", "warnings": []})
+                   "billableGpuHoursPerYear": str(hours), "missingItems": [],
+                   "appliedAssumptions": {}, "costCompleteness": "COMPLETE", "warnings": []})
     return BackendClient("http://be", transport=httpx.MockTransport(handler)), seen
 
 
@@ -533,8 +514,8 @@ def test_review_card_after_terms(Agent, tmp_path, detailed_doc):
     agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
     assert s.question.step == Step.REVIEW and s.question.title.startswith("승인 전 확인 — 막는 것")
     f = {x.name: x for x in s.question.fields}
-    assert f["finding:NO_FINANCING"].meta["kind"] == "note" and "reason:NO_FINANCING" not in f  # 참고는 확인만
-    assert {o.value for o in f["finding:NO_FINANCING"].options} == {"ack", "fix"}
+    assert f["finding:ODD_MIX"].meta["kind"] == "note" and "reason:ODD_MIX" not in f  # 참고는 확인만
+    assert {o.value for o in f["finding:ODD_MIX"].options} == {"ack", "fix"}
     assert s.approval.breakdown_ok and s.approval.verdict in ("조건부", "재검토")
     assert {r.group for r in s.approval.breakdown} >= {"공간", "전력", "운영", "감가상각"}
 
@@ -549,13 +530,14 @@ def test_reference_only_review_needs_no_typing(Agent, tmp_path, detailed_doc):
 def test_fix_reruns_review(Agent, tmp_path, detailed_doc):  # Review Focus 4
     agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
     vals = {f.name: "확인" for f in s.question.fields if f.name.startswith("reason:")}
-    vals["finding:NO_FINANCING"] = "fix"
+    vals["finding:ODD_MIX"] = "fix"
     s = agent.answer(s.id, Answer(question_id=s.question.id, values=vals))
     assert s.question.step == Step.ASSUMPTIONS
     s = agent.answer(s.id, Answer(question_id=s.question.id, values=assumptions(
-        gpu_count=504, interest_rate_type="ASSUMED", annual_interest_rate=5)))
+        gpu_count=504, acquisition_amount=750000, depreciation_years=5)))
     for _ in range(6):
         if s.question is None or s.question.step == Step.REVIEW:
             break
         s = agent.answer(s.id, suggested(s.question))
-    assert s.approval.interest_applied and "NO_FINANCING" not in {f.code for f in s.approval.findings}
+    dep = {r.group: r.annual_usd for r in s.approval.breakdown}["감가상각"]
+    assert dep == pytest.approx(750000 / 5)  # 고친 가정으로 승인 검토를 다시 했다

@@ -28,7 +28,7 @@ uv run pytest -q
 | `sql` | 실행한 SQL |
 | `result` | `columns`, `rows`(최대 100), `row_count`, `truncated` |
 | `token` | 답변 조각 `text` |
-| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(적용 기준), `row_count`, `truncated` |
+| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(적용 기준), `row_count`, `truncated`, `sources`(출처 `provider`·`source_type`·`url`·`collected_from`·`collected_to`·`offers`, 최대 20), `collected_at`(`min`·`max`, UTC), `sources_truncated`. 현재 가격표 뷰만 쓴 답에만 붙는다(이력·사라진 오퍼·0건·되묻기·거절이면 빈 목록과 null) |
 | `done` | `route`, `answer`(전체 답변. 되묻기·거절은 token 없이 여기만) |
 | `error` | `code`, `message`(사용자 문구) |
 
@@ -42,6 +42,8 @@ uv run pytest -q
 ## 배포
 
 `main`에 `query-agent/` 또는 스키마 설명서가 바뀌어 올라가면 `.github/workflows/query-agent-deploy.yml`이 이미지(`teams/u1-3/app:query-agent-<sha>`)를 만들어 EKS `u1-3`에 적용한다.
+
+`kubectl` 명령은 `KUBECONFIG=~/.kube/u1-3.yaml`로 실행한다(기본 kubeconfig는 토큰이 만료돼 Unauthorized).
 
 처음 한 번:
 
@@ -67,5 +69,13 @@ docker run --rm -p 8000:8000 -e OPENAI_API_KEY -e OPENAI_MODEL -e EMBEDDING_MODE
 ```
 
 되돌리기: 앱은 `kubectl -n u1-3 rollout undo deployment/query-agent`. DB는 새로 만든 스키마만 지우면 된다(`DROP SCHEMA agent, agent_internal, query_agent CASCADE`, public·airflow는 그대로).
+
+템플릿 운영: 새로 만든 SQL로 답하면 템플릿이 `query_agent.sql_template`에 `pending`으로 쌓인다. 검색은 `approved`만 쓰므로 사람이 보고 승인한다(바로 반영, 재시작 불필요). 알림·자동 승인은 아직 없다.
+
+```bash
+kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin list --status pending
+kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin show 3
+kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin approve 3   # reject도 같은 형식
+```
 
 개발 도구(MCP Inspector·Claude Code)는 `kubectl exec -i -n u1-3 deploy/query-agent -- python -m app.mcp_server --readonly`로 붙는다. 템플릿 승인도 같은 방식(`python -m app.template_admin list|approve`).

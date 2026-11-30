@@ -8,7 +8,7 @@
 수집 DB로 가격 질문에 답하는 챗봇.
 
 - 예: H100 시장가, 가격 분포, 최저가 사업자, 온디맨드 대비 3년 약정 할인, 지난주 사라진 제품, 고객 제안가 근거
-- 정해진 질문은 검증된 도구로 답하고, 그 밖의 질문은 Text-to-SQL로 처리한다.
+- 지금은 모든 질문을 Text-to-SQL(agent 뷰)로 답한다. 정해진 질문을 검증된 도구(BE API)로 답하는 경로는 보류했다(Q1).
 - 1차 화면은 서비스 안 웹 챗봇. Slack은 나중.
 - LLM과 임베딩은 OpenAI API(키 하나). 노드별 모델은 설정으로 둔다.
 
@@ -25,13 +25,14 @@ Application    ┌ query-agent Pod (컨테이너 1개) ────────�
 Orchestration  │ LangGraph 그래프: 라우터 → Text-to-SQL 노드 → 답변   │
                │      │ MCP (stdio)                                  │
 Tool           │ MCP 서버 (자식 프로세스, 같은 이미지)                │
-               │  validate_sql · run_query · search_templates        │
+               │  validate_sql · run_query · lookup_sources          │
+               │  search_templates                                    │
                │  save_template                                       │
-               │  전용 도구(BE API·검증된 SQL) · schema Resource      │
+               │  schema Resource · (보류) 전용 도구(BE API)          │
                └──────┬──────────────────────────────────────────────┘
                       │ u1_3 (읽기 전용 역할 생기면 교체)      │ HTTP
                       ▼                                        ▼
-Data           RDS  agent 뷰 · 템플릿(pgvector)            Spring BE API
+Data           RDS  agent 뷰 · 템플릿(pgvector)            Spring BE API (보류)
                대화 상태는 Pod 메모리
 
 개발자 Claude Code · agy · Claude Desktop
@@ -44,7 +45,7 @@ Data           RDS  agent 뷰 · 템플릿(pgvector)            Spring BE API
 질문
  → 민감 입력 검사 (코드, LLM 호출 전) ─ 걸림 → 차단, 원가 계산은 cost-agent 안내
  → 라우터 (LLM)
-   ├ 전용 도구로 답할 수 있음 → BE API 또는 검증된 SQL
+   ├ (보류) 전용 도구 → BE API. 지금은 아래 Text-to-SQL로 간다
    ├ 애매함 → 되묻기
    ├ 데이터 범위 밖 → 이유와 함께 거절
    └ 그 밖 → Text-to-SQL
@@ -54,9 +55,9 @@ Data           RDS  agent 뷰 · 템플릿(pgvector)            Spring BE API
                                                                           ▼
         [SQL 생성] (LLM: 질의 + 템플릿 + 뷰 정보)
              ▼
-        [검증] (코드) ─ 실패 → 오류를 넣어 SQL 생성으로 (뷰 누락이면 스키마로) (최대 N회, 넘으면 거절)
+        [검증] (코드) ─ 실패 → 오류를 넣어 SQL 생성으로 (뷰 누락이면 스키마로) (3회 실패하면 다시 물어 달라고 안내)
              ▼
-        [실행] ─ 오류 → SQL 생성으로 (없는 컬럼이면 스키마로) / 시간 초과 → 조건을 좁혀 달라고 안내
+        [실행] ─ 오류 → SQL 생성으로 (없는 컬럼이면 스키마로) / 시간 초과 → 조건을 좁혀 달라고 안내 / DB 연결 실패 → 잠시 후 다시
              ▼
         [답변] (LLM) + 템플릿 저장(pending)
 ```
@@ -98,6 +99,8 @@ B로 시작한다. 우리 질문은 조인이 많아 C는 빠뜨릴 위험이 �
 
 ## 주요 질문과 경로
 
+지금은 모든 조회가 Text-to-SQL(agent 뷰)이다. 아래 "전용 도구"는 보류한 목표 경로다(Q1). 뷰를 BE 규칙에 맞춰 만들어 같은 기준으로 답한다.
+
 | 질문 | 경로 | 메모 |
 | --- | --- | --- |
 | [모델] 현재 시장가 | 전용 도구: BE `/api/v1/market/summaries` | 시장가 정의는 BE(Spring). 지금 비교 방식(`SAME_CONDITION`)은 리전·사양 텍스트까지 같아야 묶여 389개 그룹 모두 사업자 1곳이다. BE에 국가 단위 비교(`comparisonType=SAME_COUNTRY`) 추가를 요청한다. 반영 전까지는 "리전·구성별, 경쟁사 1곳 가격"이라고 밝힌다 |
@@ -109,7 +112,7 @@ B로 시작한다. 우리 질문은 조인이 많아 C는 빠뜨릴 위험이 �
 | [모델] 고객 제안가와 이유 | 시장가 범위 기반 참고가만 답하고, 정식 제안가는 원가 계산(cost-agent 화면)으로 안내 | 제안가는 원가 입력이 필요하다(BE `/api/v1/cost-simulations`, cost-agent). 챗봇은 원가를 받지 않는다 |
 | 전기료·메모리 가격 변동 뒤 GPU 임대가 반응(상관) | 거절(데이터 범위 밖) | DB에 전기료·메모리 가격이 없다. 2차 후보: 수집 대상 추가(메모리 가격 지수는 유료·약관 확인 필요), 상관 계산은 코드가 한다 |
 
-- 대부분 전용 도구로 처리되고, Text-to-SQL은 조건을 섞은 변형 질문(예: "Verda·Nebius만, 12개월 이상 약정 평균")을 맡는다.
+- 전용 도구를 넣으면 대부분 전용 도구로 처리하고, Text-to-SQL은 조건을 섞은 변형 질문(예: "Verda·Nebius만, 12개월 이상 약정 평균")을 맡는다.
 - 이 질문들과 변형을 평가 Dataset 첫 버전으로 쓴다(정답은 BE API 결과 또는 정답 SQL).
 - BE에 규칙 기반 `POST /api/v1/agent-messages`(공개 온디맨드 가격 질의, 세션, 원가·마진 등 민감 입력 차단)가 이미 있다. 온디맨드만 답하고 할인·최저·이력·변동은 거른다. query-agent는 이 API를 건드리지 않는다(공존). 민감 입력 차단 규칙은 query-agent도 따른다. 외부 LLM에 보내기 전에 막아야 하므로 FastAPI 진입 직후(그래프·추적 시작 전) 코드(규칙)로 검사한다. 차단된 질문 원문은 로그·추적에 남기지 않고 "차단됨"만 기록한다.
 
@@ -117,12 +120,13 @@ B로 시작한다. 우리 질문은 조인이 많아 C는 빠뜨릴 위험이 �
 
 | 대상 | 선택 | 근거 |
 | --- | --- | --- |
-| 전용 도구 vs Text-to-SQL | 1B: 라우터(LLM)가 판단 | 질문 종류에 따라 경로가 다르다 |
+| 전용 도구 vs Text-to-SQL | Text-to-SQL만, 전용 도구는 보류(2026-11-30). 원래 안은 1B(라우터가 판단) | 뷰가 BE 규칙과 같아 SQL로 같은 기준의 답이 나온다. 경로가 하나라 평가·디버깅·배포가 단순하다. 시장가는 BE `SAME_COUNTRY` 전에는 API를 붙여도 쓸모가 적다 |
 | SQL 경로의 템플릿 검색 | 1A에 가까움: 그래프가 항상 호출 | SQL 품질에 필수, 비용·지연 예측 가능, LLM 판단에 맡기지 않는다 |
 | 스키마 설명 | 앱이 Resource로 읽어 두고, 스키마 노드가 필요한 뷰 설명만 골라 넣음 | 천천히 바뀌는 데이터. 기동 시 읽고 캐시 |
 
 - 별도 vector DB는 두지 않는다. 가격 질문은 정형 데이터라 SQL이 맞고, 템플릿 검색에만 RDS pgvector를 쓴다.
-- 시장가·오퍼·변동처럼 BE에 있는 질문은 BE API, 없는 질문은 SQL. 자주 성공하는 Text-to-SQL 질문은 전용 도구로 옮긴다.
+- 다시 넣는 조건: ① 화면(BE) 숫자와 챗봇 숫자가 어긋남 ② 상품을 특정한 뒤 계약을 보는 것처럼 여러 단계가 필요한 질문 ③ BE에 국가 단위 비교(`SAME_COUNTRY`)가 들어옴. 넣을 때도 LLM이 도구를 골라 여러 번 부르는(tool calling) 방식이 아니라 라우터에 `tool` 갈래 하나를 더한다.
+- 넣으면: BE에 있는 질문은 BE API, 없는 질문은 SQL. 자주 성공하는 Text-to-SQL 질문은 전용 도구로 옮긴다.
 
 ## Q2. MCP Server는 어디에 있는가
 
@@ -158,10 +162,11 @@ MCP 구성 요소 (Resource / Tool / Prompt)
 | `schema://agent/views`, `schema://agent/view/{name}` | Resource | 조회성, 천천히 바뀜. Tool로 두면 "일단 Tool" 안티패턴 |
 | `validate_sql(sql)` | Tool (읽기 전용) | 규칙 검사 결과(통과/이유). DB에 가지 않는다 |
 | `run_query(sql)` | Tool (읽기 전용) | 결과가 시점마다 다르다. 안에서 한 번 더 검증 |
+| `lookup_sources(providers, models, countries, contracts)` | Tool (읽기 전용) | 답변 근거의 출처 링크·수집 시각 범위. 고정 SQL(현재 가격표 listed 오퍼)에 값만 바인딩. 조건이 없으면 조회 안 함 |
 | `search_templates(question, context)` | Tool (읽기 전용) | 값 가림·임베딩·벡터 검색을 서버 안에서. 결과에 임베딩 토큰·시간을 같이 돌려준다 |
 | `save_template(question, context, sql_template, example_sql)` | Tool (쓰기) | 실행된 SQL을 다시 검증한 뒤 pending 저장. `--readonly`에서는 노출하지 않음 |
-| 전용 도구(예: `market_price`, `cheapest_provider`) | Tool (읽기 전용) | BE API 또는 검증된 SQL. BE에 있는 지표는 정의가 BE 한 곳에 있다 |
-| 개발자용 분석 템플릿(예: GPU 가격 비교) | Prompt | 사용자가 골라 부르는 템플릿 |
+| 전용 도구(예: `market_price`, `cheapest_provider`) — 보류(Q1) | Tool (읽기 전용) | BE API 또는 검증된 SQL. BE에 있는 지표는 정의가 BE 한 곳에 있다 |
+| 개발자용 분석 템플릿(예: GPU 가격 비교) — 미구현 | Prompt | 사용자가 골라 부르는 템플릿 |
 
 - 챗봇의 SQL 생성 지시문은 MCP Prompt가 아니라 에이전트 레포에 둔다. MCP Prompt는 사용자가 부르는 것이고, 프롬프트 버전 실험을 한 곳에서 하기 위해서다.
 - 도구 설명은 "X를 한다"가 아니라 "Z 상황에서 X를 한다"로 쓰고, 입력 필드마다 `Field(description=...)`을 붙인다. MCP Inspector 체크리스트로 점검한다.
@@ -193,17 +198,17 @@ MCP 구성 요소 (Resource / Tool / Prompt)
 - 마지막 질문 후 30분 지나면 지우고 대화 수에 상한을 둔다. `MemorySaver`에는 만료 기능이 없어 주기 작업으로 `delete_thread`를 부르는 정도로 직접 만든다. 이때 그 대화의 Lock도 같이 지운다(사용 중인 것은 제외).
 - 대화 ID 발급 주체는 서버(수업의 A안). 응답에 `thread_id`를 넣고 FE가 다음 요청에 보낸다. 사내망 HTTP·IP 접속에서는 `crypto.randomUUID()`가 동작하지 않는 점도 근거. UUID v4.
 - 로그인이 없어 사용자별 소유권 검증은 없다.
-- 후속 질문("그럼 Azure는?")은 이전 조건과 합쳐 다시 쓴다. 오래된 턴은 요약하고 쿼리 결과 원본은 State에 남기지 않는다.
+- 후속 질문("그럼 Azure는?")은 이전 조건과 합쳐 다시 쓴다. 대화는 최근 20건만 남기고, 라우터에는 최근 메시지 6개를 넣되 지난 턴은 300자로 자른다(요약은 하지 않음). 쿼리 결과 원본은 State에 남기지 않는다.
 - 같은 대화는 순서대로 처리한다. Pod가 1개라 대화 ID별 `asyncio.Lock`으로 충분하다.
 
 State 필드(초안)
 
 ```python
 class QState(TypedDict, total=False):
-    messages: list            # 대화(오래된 턴은 요약)
+    messages: list            # 대화(최근 20건)
     context: dict             # 누적 조건: model, provider, contract_type, months, aggregate ... (라우터가 구조화 출력으로 뽑음)
     question: str             # 후속 질문을 context와 합쳐 다시 쓴 질문
-    route: str                # tool | sql | clarify | reject
+    route: str                # sql | clarify | reject (tool은 보류)
     template: dict | None     # 검색된 approved 템플릿 또는 새로 만든 템플릿
     selected_views: list[str] # 스키마 노드가 고른 뷰(검증에서 '선택 안 한 뷰 참조' 판별)
     sql: str | None
@@ -221,11 +226,12 @@ class QState(TypedDict, total=False):
 
 | 분류 | 예 | 처리 |
 | --- | --- | --- |
-| 일시적 | LLM 타임아웃·rate limit, DB 연결 끊김, MCP 서버 재기동 | 재시도(상한, 0.5초→1.5초 대기) |
+| 일시적 | LLM 타임아웃·rate limit | OpenAI SDK 재시도(2회). 그래도 실패하면 SSE `error`(LLM_UNAVAILABLE) |
+| 연결 장애 | DB 연결 실패, MCP 도구 오류 | 재시도·재생성 없이 "잠시 후 다시" 안내(SQL을 다시 만들어도 같다). MCP 자식이 죽으면 `/health` 503 → Pod 재시작 |
 | 쿼리 시간 초과 | `statement_timeout` | 재시도·재생성 없이 조건을 좁혀 달라고 안내 |
-| BE API 장애 | 5xx·타임아웃 | 일시적 재시도 후 안내. Text-to-SQL로 대신하지 않는다(지표 정의가 BE에 있어 숫자가 달라질 수 있음) |
+| BE API 장애 (보류) | 5xx·타임아웃 | 일시적 재시도 후 안내. Text-to-SQL로 대신하지 않는다(지표 정의가 BE에 있어 숫자가 달라질 수 있음) |
 | 영구적 | 권한 오류, 잘못된 요청 | 바로 실패 |
-| 의미 오류 | SQL 검증 실패, 실행 오류, `contract_type` 규칙 위반 | 오류를 넣어 SQL 재생성(최대 N회), 넘으면 거절. 뷰 누락·없는 컬럼이면 스키마 노드부터 |
+| 의미 오류 | SQL 검증 실패, 실행 오류, `contract_type` 규칙 위반 | 오류를 넣어 SQL 재생성(3회 실패하면 다시 물어 달라고 안내). 뷰 누락·없는 컬럼이면 스키마 노드부터 |
 | 사용자 | 애매한 질문, 범위 밖 | 되묻기 / 범위 설명 |
 | 대체 불가 | LLM 장애 지속 | 안내 |
 
@@ -233,7 +239,7 @@ class QState(TypedDict, total=False):
 
 | 층 | 책임 | 방식 |
 | --- | --- | --- |
-| Data (RDS, BE API) | `statement_timeout` 초과, 연결 실패, BE 5xx를 오류 유형으로 올림 | 4B |
+| Data (RDS, BE API는 보류) | `statement_timeout` 초과, 연결 실패를 오류 유형으로 올림 | 4B |
 | Tool (MCP 서버) | 검증 오류는 이유를 담아 반환. pgvector 실패 시 "템플릿 없음"으로 반환 | 4A |
 | Orchestration (그래프) | 재생성·되묻기·거절 결정. 템플릿 없이 진행. 부분 결과를 줄지 판단 | 4C |
 | Application (FastAPI) | 오류를 SSE `error` 이벤트로 변환. 스트림 중간 오류 처리 | 4B |
@@ -340,14 +346,14 @@ RDS 현황 (2026-11-29 확인)
 | 차원 | 결정 |
 | --- | --- |
 | Transport | SSE. FE는 `fetch` + `ReadableStream`으로 받는다(EventSource는 GET만 돼 질문 본문을 못 보냄) |
-| Content | `type`으로 구분: `start`(thread_id·stream_id), `step`(템플릿 검색·스키마·SQL 생성·검증·실행), `sql`, `result`(표), `metadata`(기준 시각·표본 수·적용 조건·출처·잘림), `token`, `done`, `error` |
+| Content | `type`으로 구분: `start`(thread_id·stream_id), `step`(템플릿 검색·스키마·SQL 생성·검증·실행), `template`(맞은 템플릿), `sql`, `result`(표), `token`, `metadata`(경로·적용 기준·행 수·잘림·출처·수집 시각), `done`, `error` |
 | Lifecycle | 첫 이벤트 `start`로 대화 ID를 먼저 준다(중간에 끊겨도 FE가 ID를 가짐). 긴 단계는 `step` 이벤트와 heartbeat(`: keepalive`). 끝은 `done`. 사용자가 떠나면 LLM 호출은 바로 취소, DB 쿼리는 `statement_timeout`에 맡긴다 |
 
 - 요청 검증 실패는 HTTP 400/422로, 스트림이 시작된 뒤의 실패는 `error` 이벤트로 보낸다.
 - nginx: 응답 헤더 `X-Accel-Buffering: no`, FE nginx `/query/` location에 `proxy_buffering off`, `proxy_http_version 1.1`, `proxy_set_header Connection ""`, `proxy_read_timeout` 상향(기본 60초). Ingress도 버퍼링·타임아웃 확인. FE 레포는 직접 고친다.
 - 그래프 내부의 `astream`은 단일 프로세스 안의 이벤트이고, 이를 SSE 이벤트로 바꾸는 것은 FastAPI가 맡는다.
-- 이벤트 스키마는 Pydantic으로 정의하고, 새 type이 추가돼도 FE가 깨지지 않게 모르는 type은 무시한다.
-- 구현: `query-agent/app/main.py`(`POST /v1/messages`), 이벤트 표는 `query-agent/README.md`. `metadata`는 지금 경로(route·템플릿/생성 path)·적용 기준(notes)·행 수·잘림만 준다. 기준 수집 시각·출처는 아직 없다.
+- 요청은 Pydantic(`Message`)으로 검증하고, 이벤트는 `type`이 있는 dict로 보낸다. 새 type이 추가돼도 FE가 깨지지 않게 모르는 type은 무시한다.
+- 구현: `query-agent/app/main.py`(`POST /v1/messages`), 이벤트 표는 `query-agent/README.md`. `metadata`는 경로(route·템플릿/생성 path)·적용 기준(notes)·행 수·잘림과 출처(`sources`)·수집 시각 범위(`collected_at`)를 준다. 출처는 LLM이 아니라 코드가 붙인다(답변 뒤 `sources` 노드라 첫 토큰을 늦추지 않음): 결과에 사업자·모델·국가·계약 유형 열(별칭 포함)이 있으면 그 값, 없으면 라우터 조건으로 `lookup_sources`를 부른다. 현재 가격표(listed·fresh) 기준이라 `offer_latest`·`commitment_discount`만 쓴 답에만 붙이고, 이력·사라진 오퍼 질문과 0건 집계에는 붙이지 않는다. 시각은 UTC.
 - 로컬 측정: `start` 0.04초, 템플릿 미적중 질문의 첫 토큰 14초·완료 15초.
 - 배포: `query-agent/Dockerfile`, `query-agent/k8s/query-agent.yaml`, `.github/workflows/query-agent-deploy.yml`. 워커 1개, Pod 1개. 컨테이너 메모리는 앱과 MCP 자식 합쳐 약 210Mi.
 
@@ -355,7 +361,7 @@ RDS 현황 (2026-11-29 확인)
 
 - 연결은 cost-agent와 같다. FE nginx가 `/agent/*`를 cost-agent로 넘기듯 `/query/*`를 query-agent Service로 넘긴다(FE `deploy/nginx/default.conf.template`).
 - 인증은 FE Ingress(IP 허용 목록 + 팀 Basic Auth).
-- 답변에 수집 시각, 출처 링크, 경로(도구/생성 SQL)를 붙이고 실행한 SQL과 결과 표는 펼쳐 볼 수 있게 한다.
+- 답변에 수집 시각, 출처 링크, 경로(템플릿/생성 SQL)를 붙이고 실행한 SQL과 결과 표는 펼쳐 볼 수 있게 한다.
 - 적용 조건은 코드가 붙인다: 뷰의 고정 전제, 기준 수집 시각 범위, 표본 수, 잘림 여부. 모델·사업자·계약 유형 같은 단순 필터만 SQL에서 뽑아 보조로 적는다.
 - Slack(나중): query-agent 안에 Socket Mode 봇을 두고 같은 그래프를 부른다. Ingress 변경 없음. 스레드 ID를 대화 ID로 쓴다.
 
@@ -364,12 +370,12 @@ RDS 현황 (2026-11-29 확인)
 관측
 
 - LangSmith 추적. 환경변수 이름은 cost-agent와 같고(`LANGSMITH_API_KEY`가 있으면 켜짐, 프로젝트 `gpuau-query-agent`), 가림은 하지 않는다. 민감 입력은 그래프 전에 막고 나머지는 공개 가격 질문이라, 가리면 질문·SQL을 추적에서 볼 수 없어 디버깅·평가에 못 쓴다. LangGraph 자동 추적 + OpenAI 클라이언트 `wrap_openai`. MCP 자식 프로세스에는 DB 설정과 임베딩 설정만 넘긴다(LLM 모델·추적 키 없음).
-- metadata: `thread_id`, `stream_id`, 경로(도구/템플릿/생성/거절), `template_id`, `prompt_version`, 모델, 재시도 횟수.
-- 질의 로그(질문·경로·SQL·성공 여부)는 stdout 구조화 로그로도 남긴다.
+- 추적 metadata: 지금은 `thread_id`, `stream_id`. 경로(템플릿/생성/거절)·`template_id`·`prompt_version`·모델·재시도 횟수는 예정.
+- stdout 구조화 로그: 대화 ID·경로(route)·걸린 시간. 차단 질문은 원문 없이 차단 사실만. 질문·SQL은 LangSmith 추적에서 본다.
 
 평가
 
-- Dataset: 질문, 정답 경로(도구/SQL/되묻기/거절), 정답 SQL 또는 도구 호출, 기대 결과.
+- Dataset: 질문, 정답 경로(SQL/되묻기/거절. 도구는 보류), 정답 SQL, 기대 결과.
 - Evaluator: 결과 비교(정답 SQL 결과와 행 일치), 규칙(검증 통과, `contract_type` 규칙), LLM 심사(답변 문장 품질).
 - 지표: 경로별 성공률, 재시도 횟수, 경로별 토큰·지연.
 - 루프: 운영 trace에서 실패·오답 선정 → dataset 추가 → 프롬프트·모델 버전별 실험 비교 → 배포. 템플릿 승격 기준(정답 테스트 1건)과 같은 dataset을 쓴다.
@@ -380,13 +386,13 @@ RDS 현황 (2026-11-29 확인)
 - 질문 하나에 LLM 호출: 템플릿이 맞으면 3회(라우터, SQL 생성, 답변), 안 맞으면 5회(+스키마 선택, +템플릿 생성). 여기에 임베딩 1회와 재시도. 템플릿이 맞으면 스키마 선택과 템플릿 생성을 모두 건너뛴다. 경로별 토큰·지연을 재서 템플릿 효과를 수치로 본다.
 - 고정 부분을 프롬프트 앞에 둬 프롬프트 캐싱을 받는다. 캐싱되는 건 공통 지시문과 스키마 노드의 전체 뷰 목록이다. SQL 생성에 넣는 뷰 설명은 질문마다 조합이 달라 캐싱되지 않는다.
 - 노드별로 모델과 사고(thinking) 예산을 다르게 둔다. 라우터·SQL 생성처럼 형식이 정해진 노드는 작게.
-- 노드에는 필요한 State만 넘긴다. 대화 이력이 매번 누적되지 않게 요약한다.
+- 노드에는 필요한 State만 넘긴다. 대화 이력이 매번 누적되지 않게 최근 턴만 잘라 넣는다.
 
 ## 검토하며 따져 본 것
 
 | 질문 | 결론 |
 | --- | --- |
-| BE API로 조회할까, DB를 직접 볼까 | BE에 있는 질문은 BE API, 없는 질문은 SQL. BE를 고칠 수 있어도 임의 SQL을 Spring으로 보내지 않는다(검증·재생성은 Python에 있어야 함) |
+| BE API로 조회할까, DB를 직접 볼까 | 지금은 SQL만(전용 도구 보류, Q1). 넣으면 BE에 있는 질문은 BE API, 없는 질문은 SQL. BE를 고칠 수 있어도 임의 SQL을 Spring으로 보내지 않는다(검증·재생성은 Python에 있어야 함) |
 | 템플릿 검색은 RAG인가 | 넓게는 그렇다. 질문-SQL 예시를 검색해 SQL 생성 프롬프트에 붙이는 RAG(동적 few-shot)다. 문서 RAG와 달리 답의 근거는 검색 결과가 아니라 DB 조회 결과이고, 붙이는 것은 내용이 아니라 SQL 짜는 방법이다. 청킹은 없고 벡터 + `key_conditions` 필터 + 유사도 기준값으로 고른다. 가격 데이터 자체는 RAG가 아니라 Text-to-SQL로 조회한다 |
 | 에이전트가 DB를 직접 보나 | 아니다. LLM은 SQL 텍스트만, 실행은 `run_query`가 한다 |
 | MCP 서버가 보안을 해결하나 | 아니다. 경계는 DB 역할과 `run_query` 검증이다 |
@@ -403,6 +409,8 @@ RDS 현황 (2026-11-29 확인)
 
 - 나중에 운영 요청: 읽기 전용 역할
 - 이슈 #26: 확정(2026-11-30). 첫 배포 뒤 RDS에 적용(`template_admin views`). 데이터가 쌓이면 `price_history`·`agent_internal.offer_listing` 인덱스 검토
+- 템플릿 승인 운영 검토: `pending`이 쌓이면 Slack 알림, 평가를 통과한 것만 자동 승인(`approve-from-eval`을 운영 DB에 쓰는 방법). 지금은 사람이 `template_admin`으로 본다
+- 평가에 BE 대조 검사 추가: BE API로도 답할 수 있는 문항은 BE 응답과 챗봇 답을 비교한다(어긋나면 전용 도구 재검토, Q1)
 - BE 요청: `/api/v1/market/summaries`에 국가 단위 비교(`comparisonType=SAME_COUNTRY`) 추가, Oracle(국가 없음) 처리
 - FE 수정(직접): `/query/` 프록시, `proxy_buffering off`, SSE 수신 화면
 - 웹 검색 넣을지 결정(넣으면 2C 전환 조건 검토)

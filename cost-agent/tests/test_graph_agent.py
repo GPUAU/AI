@@ -145,4 +145,4 @@ def test_finish_refused_until_review(tmp_path, detailed_doc):
                          else suggested(q))
     assert s.question is not None and s.question.step == Step.REVIEW
     sent = json.dumps(calls, ensure_ascii=False)
-    assert "NO_FINANCING" in sent and "손익분기" not in sent and "이자)이 원가에" not in sent
+    assert "ODD_MIX" in sent and "손익분기" not in sent and "감가상각 비중" not in sent

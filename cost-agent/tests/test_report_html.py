@@ -114,7 +114,7 @@ def test_xlsx_summary_shows_decisions_and_applied_fixes(tmp_path, detailed_doc):
     """승인 검토 카드의 결정(참고 확인·그대로 진행)과 '제안대로 고치기'로 바꾼 것이 요약의 확인할 점에 남는다."""
     from app.agent.models import Finding
     _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
-    s.approval.findings = [Finding(code="NO_FINANCING", level="조건부", message="금융비용(이자)이 원가에 반영되지 않았어요",
+    s.approval.findings = [Finding(code="ODD_MIX", level="조건부", message="원가 중 공간 비중 5%가 업계 기준 34%와 크게 달라요",
                                    fix_step="ASSUMPTIONS", decision="ack", reason="참고 확인")]
     s.approval.applied = [{"code": "PRICE_BELOW_COST", "message": "5년가: 원가보다 낮아 손실이에요",
                            "label": "5년 할인 25% → 20%", "effect": "5년가 $3.20 ≥ 원가 $1.90"}]
@@ -122,7 +122,7 @@ def test_xlsx_summary_shows_decisions_and_applied_fixes(tmp_path, detailed_doc):
     rows = {r[1].value: r for r in ws.iter_rows() if r[1].value}
     fixed = rows["5년가: 원가보다 낮아 손실이에요"]
     assert fixed[0].value == "고침" and fixed[3].value == "제안대로 고침: 5년 할인 25% → 20% → 5년가 $3.20 ≥ 원가 $1.90"
-    assert rows["금융비용(이자)이 원가에 반영되지 않았어요"][3].value == "참고 확인"
+    assert rows["원가 중 공간 비중 5%가 업계 기준 34%와 크게 달라요"][3].value == "참고 확인"
 
 
 def test_html_is_company_report_with_cost_derivation(tmp_path, detailed_doc):
@@ -153,7 +153,7 @@ def test_report_sentences_read_as_formal_prose(tmp_path, detailed_doc):
     assert "’을 권고" not in h
     assert any(f"{v}</b> 권고합니다" in h for v in ("승인을", "조건부 승인을", "재검토를"))
     assert "비쌈" not in h and "다시 확인<" not in h and "투자금 이자." not in h
-    assert "제안하는 것을" not in h and "— 일치" not in h and "높게 보일 수 있습니다" in h
+    assert "제안하는 것을" not in h and "— 일치" not in h and "금리(금융비용)는 원가에 넣지 않습니다" in h
 
 
 def test_position_sentence():

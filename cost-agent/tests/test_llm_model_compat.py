@@ -21,7 +21,7 @@ def test_retries_without_temperature_when_model_rejects_it():
             raise _Rejected()
         return "ok"
 
-    assert create_with_fallback(create, model="gpt-6.2-sol", temperature=0, messages=[]) == "ok"
+    assert create_with_fallback(create, model="gpt-6.2-astra", temperature=0, messages=[]) == "ok"
     assert [("temperature" in c) for c in calls] == [True, False]
 
 
@@ -40,4 +40,4 @@ def test_default_model_is_gpt_6_2_sol(monkeypatch):
     from app.config import Settings
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
     monkeypatch.setattr("app.config.load_env_file", lambda *a, **k: None)
-    assert Settings.from_env().openai_model == "gpt-6.2-sol"
+    assert Settings.from_env().openai_model == "gpt-6.2-astra"

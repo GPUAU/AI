@@ -12,8 +12,9 @@ def test_empty_sheet_has_every_spring_field():
     s = empty_sheet()
     assert {"rack", "rent", "electricity", "network", "operations", "gpu_lease", "memory", "other", "acquisition",
             "gpu_model", "gpu_count", "depreciation_years", "utilization", "pricing_method", "target_rate",
-            "fx_krw_per_usd", "interest_rate_type", "annual_interest_rate", "discount_3", "discount_5"} <= set(s.cells)
+            "fx_krw_per_usd", "discount_3", "discount_5"} <= set(s.cells)
     assert all(c.status == "empty" for c in s.cells.values())
+    assert not {"interest_rate_type", "annual_interest_rate"} & set(s.cells)
     assert {f.key: f.owner for f in FIELDS}["fx_krw_per_usd"] == "자금팀"
 
 
