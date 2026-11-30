@@ -236,7 +236,8 @@ table.t tr.hl td{{background:#FFF7F8}}
 .note{{font-size:7.8pt;color:#6B7280;margin-top:5px}}
 ul.note{{font-size:8.3pt;padding-left:15px}}
 .keep{{break-inside:avoid}}
-.cover h1{{text-align:center;font-size:21pt;margin:22px 0 18px}}
+.cover h1{{text-align:center;font-size:21pt;margin:22px 0 12px}}
+.cover-approval{{display:flex;justify-content:flex-end;margin:0 0 22px}}
 table.kv{{width:100%;border-collapse:collapse;font-size:9.4pt;margin-bottom:6px}}
 table.kv th{{background:#F4F5F7;font-weight:500;text-align:left;width:17%;padding:8px 10px;border:.6pt solid #D9DEE5;vertical-align:top}}
 table.kv td{{padding:8px 10px;border:.6pt solid #D9DEE5;vertical-align:top}}
@@ -353,6 +354,8 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
         opinion = "원가·시장 비교·손익분기 검토에서 승인 전에 확인할 점이 없어 원안대로 승인을 요청함 (원가 산정 근거는 2쪽 참조)."
     H.append('<section class="page cover">' + runhead)
     H.append(f'<h1>{e(model)} {gpus}장 GPU 서비스 요금 제안 검토보고서</h1>')
+    H.append('<div class="cover-approval"><table class="approval"><tr><td class="side" rowspan="2">결재</td>'
+             '<th>담당</th><th>팀장</th><th>본부장</th></tr><tr><td></td><td></td><td></td></tr></table></div>')
     H.append(f'<table class="kv"><tr><th>문서번호</th><td>{fill(rm.get("report_doc_no"), f"제 {now:%Y} - 000 호")}</td>'
              f'<th>작성일자</th><td>{now:%Y년 %m월 %d일}</td></tr>'
              f'<tr><th>작성부서 / 작성자</th><td colspan="3">{fill(rm.get("report_dept"), "[부서명]")} / '

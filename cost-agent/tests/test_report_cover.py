@@ -77,3 +77,13 @@ def test_bad_schedule_date_is_rejected(tmp_path):
     agent, s = to_review(tmp_path)
     with pytest.raises(AgentError):
         agent.answer(s.id, Answer(question_id=s.question.id, values={**META, "schedule_end": "내년 말"}))
+
+
+def test_cover_has_approval_box_right_under_title(tmp_path):
+    agent, s = to_review(tmp_path)
+    s = agent.answer(s.id, Answer(question_id=s.question.id, values=META))
+    h = build_report_html(s, polish=False)
+    cover = h.split('<section class="page cover">', 1)[1].split("</section>", 1)[0]
+    title, rest = cover.split("</h1>", 1)
+    assert rest.index('<td class="side" rowspan="2">결재</td>') < rest.index("문서번호")  # 제목 바로 아래, 문서정보 표보다 위
+    assert all(f"<th>{x}</th>" in rest for x in ("담당", "팀장", "본부장"))
