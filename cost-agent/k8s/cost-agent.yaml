@@ -76,7 +76,7 @@ spec:
               cpu: 500m
               memory: 768Mi
             limits:
-              cpu: "2"
+              cpu: "1"   # 팀 할당 limits.cpu 4코어: 다른 서비스 2.5 + 배포 중 옛 Pod 0.5 → 새 Pod는 1코어까지 (2로 올렸다가 exceeded quota)
               memory: 1536Mi
           readinessProbe:
             httpGet:
