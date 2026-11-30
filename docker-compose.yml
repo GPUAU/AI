@@ -2,7 +2,8 @@
 # 맥에 이미 설치된 PostgreSQL(기본 5432)과 겹치지 않도록 5435 포트를 쓴다.
 services:
   db:
-    image: postgres:17
+    # RDS(PostgreSQL 18)와 버전을 맞추고 pgvector를 쓰기 위한 이미지
+    image: pgvector/pgvector:pg18
     container_name: gpuau-ai-db
     environment:
       POSTGRES_USER: postgres
@@ -12,7 +13,8 @@ services:
     ports:
       - "127.0.0.1:5435:5432"
     volumes:
-      - gpuau_ai_pgdata:/var/lib/postgresql/data
+      # PostgreSQL 18 이미지는 /var/lib/postgresql 아래에 버전별 폴더를 만든다
+      - gpuau_ai_pgdata18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d gpu_erd"]
       interval: 2s
@@ -20,4 +22,5 @@ services:
       retries: 30
 
 volumes:
-  gpuau_ai_pgdata:
+  gpuau_ai_pgdata:    # 예전 PostgreSQL 17 데이터(보관용, 지우지 않음)
+  gpuau_ai_pgdata18:
