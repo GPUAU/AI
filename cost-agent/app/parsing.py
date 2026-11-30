@@ -81,7 +81,7 @@ MSG_NEED_OCR = "스캔된 페이지가 있어 OCR이 필요해요. 텍스트가 
 MSG_ENCRYPTED = "암호가 걸린 PDF는 열 수 없어요. 암호를 풀고 올려 주세요"
 
 
-def _pdf_rows(data: bytes, ocr, min_conf: float):
+def _pdf_rows(data: bytes, ocr, min_conf: float, progress=None):
     """PDF → 행. 쪽마다 글자가 있으면 pdfplumber, 없으면 OCR. (행, 종류, 저신뢰 ref, 쪽 번호, 잘림)"""
     import pdfplumber
 
@@ -98,6 +98,8 @@ def _pdf_rows(data: bytes, ocr, min_conf: float):
     page_lines, meta = [], []  # meta: 줄마다 (쪽 번호, 숫자 칸의 최소 OCR 신뢰도)
     with pdf:
         for i, page in enumerate(pages, start=1):
+            if progress is not None:  # 백그라운드 작업 진행률 (쪽 단위)
+                progress(i, len(pages))
             if is_text_page(page.extract_text() or ""):
                 words, kind = text_page_words(page), "text"
             else:
@@ -135,7 +137,8 @@ def _pdf_rows(data: bytes, ocr, min_conf: float):
     return rows, kind, low, page_of, truncated, [sheet_of[i] for i in sorted(sheet_of)]
 
 
-def extract(file_name: str, data: bytes, ocr=None, ocr_min_conf: float = 0.8) -> ExtractedDocument:
+def extract(file_name: str, data: bytes, ocr=None, ocr_min_conf: float = 0.8, progress=None) -> ExtractedDocument:
+    """progress(쪽, 전체 쪽)는 PDF를 쪽마다 읽기 전에 부른다 (백그라운드 작업 진행률)."""
     suffix = PurePath(file_name).suffix.lower()
     rows: list[SheetRow] = []
     sheets: list[str] = []
@@ -159,7 +162,7 @@ def extract(file_name: str, data: bytes, ocr=None, ocr_min_conf: float = 0.8) ->
                     rows.append(r)
         wb.close()
     elif suffix == ".pdf":
-        rows, kind, low, page_of, truncated, pdf_sheets = _pdf_rows(data, ocr, ocr_min_conf)
+        rows, kind, low, page_of, truncated, pdf_sheets = _pdf_rows(data, ocr, ocr_min_conf, progress)
         if not rows:
             raise UnsupportedFile("파일에 읽을 수 있는 내용이 없습니다.")
         return ExtractedDocument(file_name=file_name, sheets=pdf_sheets, rows=rows, currency_hint=detect_currency(rows),
