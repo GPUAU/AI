@@ -1,6 +1,7 @@
 """부서별 목데이터 인수 채점 — 기준표 칸 정확도, 사업기획팀 검산 대비, LLM 전송 내용 마스킹 누출.
 
     python scripts/score_dept_docs.py            → samples-depts/*.pdf 채점 결과 출력
+    python scripts/score_dept_docs.py samples-baseline   → 정상 시나리오 세트 채점
 
 검산 대비는 BE 없이 기준표만으로 계산한다 (감가상각 정액 + 시설 + 운영비) ÷ (GPU × 8,760h × 가동률).
 BE 원가 계산 결과와의 대조는 에이전트(SIMULATE 단계)가 따로 한다.
@@ -35,14 +36,14 @@ def _same(a, b) -> bool:
     return str(a).replace(" ", "") == str(b).replace(" ", "")
 
 
-def leaks(docs) -> list[str]:
+def leaks(docs, banned: list[str] | None = None) -> list[str]:
     """LLM에 보낼 내용(칸 위치 매핑·청구서 분류)에 회사명·견적번호·사업장·금액·파일명이 있으면 목록으로."""
     keys = [f.key for f in FIELDS if f.kind != "result"]
     out = []
     for d in docs:
         rows = [r for r in d.rows if r.numbers]
         for prompt in (build_prompt(d, d.rows, keys), build_user_prompt(d)):
-            for bad in BANNED + [d.file_name]:
+            for bad in (banned or BANNED) + [d.file_name]:
                 if bad in prompt:
                     out.append(f"{d.file_name}: '{bad}'")
             for r in rows:
@@ -69,12 +70,12 @@ def score(docs, key: dict, workdir: Path) -> dict:
     hourly = annual / hours if hours else 0.0
     plan = num("plan_hourly_cost")
     return {"accuracy": 1 - len(wrong) / len(key["cells"]), "wrong": wrong, "plan_hourly_krw": round(hourly, 2),
-            "plan_ok": bool(plan) and abs(hourly - plan) <= 0.01 * plan, "leaks": leaks(docs),
+            "plan_ok": bool(plan) and abs(hourly - plan) <= 0.01 * plan, "leaks": leaks(docs, key.get("banned")),
             "cross_checks": cross_checks(sheet)}
 
 
 def main() -> None:
-    d = ROOT / "samples-depts"
+    d = ROOT / (sys.argv[1] if len(sys.argv) > 1 else "samples-depts")
     docs = [extract(p.name, p.read_bytes()) for p in sorted(d.glob("*.pdf"))]
     key = json.loads((d / "answer_key.json").read_text(encoding="utf-8"))
     r = score(docs, key, Path(tempfile.mkdtemp()))
