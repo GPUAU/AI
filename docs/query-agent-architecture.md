@@ -256,7 +256,7 @@ LLM은 SQL 텍스트만 만든다. 실행은 `run_query`가 한다. 접속 정�
 | 접속 | `run_query` 전용 풀에 `default_transaction_read_only=on`, `search_path=agent`. 템플릿 저장용 풀과 분리 | 구현(`app/db.py`) |
 | 실행 | `BEGIN READ ONLY`, `statement_timeout`, `work_mem` 제한, `SELECT * FROM (q) AS _q LIMIT 101` + `fetchmany(101)`로 잘림 판정. 감싸기 전에 파서로 다시 써서 주석·세미콜론을 없앤다 | 구현 |
 
-- 노출할 뷰는 아래 "조회용 뷰"(이슈 #26 초안). 뷰 설명의 품질이 스키마 노드의 선택 품질을 좌우한다.
+- 노출할 뷰는 아래 "조회용 뷰"(이슈 #26, 2026-11-30 확정). 뷰 설명의 품질이 스키마 노드의 선택 품질을 좌우한다.
 - 서브쿼리·CTE는 허용한다(약정 대비 온디맨드 비교에 필요). EXPLAIN 비용 상한은 통계 의존이라 쓰지 않는다.
 - 계약 유형별로 뷰를 나누지 않는다. 할인 비교에 뷰 간 조인이 필요해져 실패가 는다.
 - 결과 행은 튜플로 받는다(dict는 중복 컬럼명이 덮어써짐). 감싸기 전에 끝 세미콜론을 뗀다.
@@ -270,7 +270,7 @@ RDS 현황 (2026-11-29 확인)
 - 가격 하나의 경로: `provider`·`gpu_model` → `product`(사양·리전) → `offer`(계약 조건) → `price_observation`(수집 시점) → `price_normalization`(USD/GPU·시간) → `krw_conversion`(원화). 조인 5~6번이라 뷰가 사실상 필수다.
 - 규모: 사업자 7, GPU 모델 7, 제품 274, 오퍼 1,400(약정 930·온디맨드 245·스팟 225), 관측 약 6만 건(2023-07-28~).
 
-조회용 뷰 (#26 초안, `collector/src/gpu_collector/sql/agent_views.sql`, 로컬에만 만듦)
+조회용 뷰 (#26 확정, `collector/src/gpu_collector/sql/agent_views.sql`. RDS 적용은 첫 배포 뒤 `template_admin views`)
 
 | 뷰 | 한 행 | 용도 |
 | --- | --- | --- |
@@ -402,7 +402,7 @@ RDS 현황 (2026-11-29 확인)
 ## 남은 일
 
 - 나중에 운영 요청: 읽기 전용 역할
-- 이슈 #26: 뷰 초안 확정 후 RDS에 `agent` 스키마로 만들기(Nebius 스팟 중복·출처 표시 규칙 포함)
+- 이슈 #26: 확정(2026-11-30). 첫 배포 뒤 RDS에 적용(`template_admin views`). 데이터가 쌓이면 `price_history`·`agent_internal.offer_listing` 인덱스 검토
 - BE 요청: `/api/v1/market/summaries`에 국가 단위 비교(`comparisonType=SAME_COUNTRY`) 추가, Oracle(국가 없음) 처리
 - FE 수정(직접): `/query/` 프록시, `proxy_buffering off`, SSE 수신 화면
 - 웹 검색 넣을지 결정(넣으면 2C 전환 조건 검토)

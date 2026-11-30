@@ -1,13 +1,16 @@
--- 조회용 View 초안 (이슈 #26). query-agent의 run_query와 대시보드가 원본 테이블 대신 읽는다.
--- 기준은 BE MarketOfferService·MarketOfferRepository와 맞춘다. 로컬 검증용 초안이며 확정 전까지 RDS에 만들지 않는다.
+-- 조회용 View (이슈 #26, 2026-11-30 확정). query-agent의 run_query와 대시보드가 원본 테이블 대신 읽는다.
+-- 기준은 BE MarketOfferService·MarketOfferRepository와 맞춘다. 로컬(RDS 11-29 덤프)에서 평가 38문항으로 검증했다.
+-- 적용: kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin views (한 트랜잭션)
+-- 되돌리기: DROP SCHEMA agent, agent_internal CASCADE (public 원본 테이블은 건드리지 않는다)
 
 -- agent: run_query가 보는 공개 뷰만 둔다(search_path=agent). 내부용 뷰는 agent_internal.
 CREATE SCHEMA IF NOT EXISTS agent;
 CREATE SCHEMA IF NOT EXISTS agent_internal;
 
--- 초안이라 컬럼 순서가 바뀔 수 있어 다시 만든다(CREATE OR REPLACE는 컬럼을 중간에 넣지 못함).
-DROP VIEW IF EXISTS agent.market_summary, agent.commitment_discount, agent.price_history,
-  agent.offer_disappeared, agent.offer_latest, agent.offer_listing, agent_internal.offer_listing;
+-- 컬럼이 바뀌어도 적용되게 지우고 다시 만든다(CREATE OR REPLACE는 컬럼을 중간에 넣지 못함).
+-- 읽기 전용 역할을 받으면 맨 끝에 GRANT를 추가한다(지우고 다시 만들면 권한도 사라진다).
+DROP VIEW IF EXISTS agent.commitment_discount, agent.price_history,
+  agent.offer_disappeared, agent.offer_latest, agent_internal.offer_listing;
 
 -- 0. 오퍼의 가격표 상태 (오퍼·대상당 1행, 내부용)
 -- 점검 날짜는 deduplication_key의 날짜(Airflow --date, KST)를 쓴다. 세션 TimeZone에 흔들리지 않는다.
