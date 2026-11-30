@@ -23,6 +23,6 @@ COPY --from=schema agent_views.md agent_views.sql ./schema/
 RUN useradd -u 10001 -m agent
 USER 10001
 EXPOSE 8000
-# 종료 신호를 받으면 진행 중인 답변을 35초까지 기다린다(Pod terminationGracePeriodSeconds 45보다 짧게)
+# 종료 신호를 받으면 진행 중인 답변을 60초까지 기다린다(평가 최대 48초, Pod terminationGracePeriodSeconds 75보다 짧게)
 CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", \
-     "--timeout-graceful-shutdown", "35"]
+     "--timeout-graceful-shutdown", "60"]

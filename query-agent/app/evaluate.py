@@ -2,6 +2,8 @@
 
     uv run python -m app.evaluate                 # 전체
     uv run python -m app.evaluate --only q02,q30  # 일부
+    OPENAI_MODEL=… ROUTER_MODEL=… JUDGE_MODEL=gpt-6.2-sol EMBEDDING_MODEL= uv run python -m app.evaluate
+                                                  # 모델 비교: 심사 모델 고정, 템플릿 끔
 결과: eval/results/<시각>.json(문항별 상세) + .md(요약). LangSmith에는 metadata eval_run·eval_id로 남는다.
 
 채점
@@ -15,8 +17,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import time
+from dataclasses import replace
 from datetime import datetime
 from itertools import permutations
 from pathlib import Path
@@ -191,9 +195,13 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
     turns = [t["question"] for t in item["turns"]] if "turns" in item else [item["question"]]
     started = time.monotonic()
     answers, saved_templates, template_hits = [], [], []
+    first_token = None  # 마지막 턴에서 첫 답변 토큰까지(화면 체감 지연)
     for q in turns:
-        events = [e async for e in ask(graph, f"{run_id}-{item['id']}", q,
-                                       metadata={"eval_run": run_id, "eval_id": item["id"]})]
+        turn_started, events, first_token = time.monotonic(), [], None
+        async for e in ask(graph, f"{run_id}-{item['id']}", q, metadata={"eval_run": run_id, "eval_id": item["id"]}):
+            if e["type"] == "token" and first_token is None:
+                first_token = round(time.monotonic() - turn_started, 1)
+            events.append(e)
         answers.append(next(e["answer"] for e in reversed(events) if e["type"] == "answer"))
         saved_templates = [e["id"] for e in events if e["type"] == "template_saved"]  # 채점하는 마지막 턴 것만
         template_hits += [e["id"] for e in events if e["type"] == "template"]
@@ -209,7 +217,7 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
 
     out = {"id": item["id"], "question": turns[-1], "expected_route": expected, "route": route,
            "route_ok": route in expected, "sql": sql, "retries": retries, "answer": final["answer"],
-           "seconds": round(elapsed, 1), "usage": acc, "saved_templates": saved_templates,
+           "seconds": round(elapsed, 1), "first_token": first_token, "usage": acc, "saved_templates": saved_templates,
            "template_hits": template_hits}  # acc는 심사가 끝날 때까지 채워진다
 
     if item.get("gold_sql") and route == "sql":
@@ -242,14 +250,18 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
 async def main(only: set[str] | None, concurrency: int) -> Path:
     items = [it for it in yaml.safe_load(DATASET.read_text(encoding="utf-8")) if not only or it["id"] in only]
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-    llm = OpenAILLM(LLMSettings.from_env())
+    settings = LLMSettings.from_env()
+    llm = OpenAILLM(settings)
+    # 답변 심사는 테스트 대상과 따로 고정한다(모델을 바꿔 비교할 때 자기 답을 자기가 채점하지 않게)
+    judge_model = os.getenv("JUDGE_MODEL") or settings.model
+    judge_llm = OpenAILLM(replace(settings, model=judge_model, router_model=judge_model))
     sem = asyncio.Semaphore(concurrency)
     async with connect() as tools:
         graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
 
         async def one(item):
             async with sem:
-                r = await run_item(item, graph, tools, llm, run_id)
+                r = await run_item(item, graph, tools, judge_llm, run_id)
                 print(f"{r['id']} {r['status']:>3} 경로 {r.get('route')}  {r.get('sql_detail', '')}", flush=True)
                 return r
 
@@ -258,7 +270,7 @@ async def main(only: set[str] | None, concurrency: int) -> Path:
     RESULTS.mkdir(parents=True, exist_ok=True)
     base = RESULTS / run_id
     meta = {"run_id": run_id, "model": llm.settings.model, "router_model": llm.settings.router_model,
-            "count": len(results)}
+            "judge_model": judge_model, "templates": bool(os.getenv("EMBEDDING_MODEL")), "count": len(results)}
     base.with_suffix(".json").write_text(json.dumps({"meta": meta, "results": results}, ensure_ascii=False,
                                                     indent=2, default=str), encoding="utf-8")
     base.with_suffix(".md").write_text(report(meta, results), encoding="utf-8")
@@ -275,15 +287,18 @@ def report(meta: dict, results: list) -> str:
     done = [r for r in results if r["status"] != "보류" and "error" not in r]
     tokens = [sum(t["tokens"] for k, t in r["usage"].items() if k != "judge") for r in results if "usage" in r]
     secs = [r["seconds"] for r in results if "seconds" in r and r.get("route") == "sql"]
+    ft = [r["first_token"] for r in results if r.get("first_token") is not None and r.get("route") == "sql"]
     by_status = {s: sum(r["status"] == s for r in results) for s in ("통과", "실패", "보류", "오류")}
     lines = [f"# query-agent 평가 {meta['run_id']}", "",
-             f"모델 `{meta['model']}` (라우터 `{meta['router_model']}`), {meta['count']}문항", "",
+             f"모델 `{meta['model']}` (라우터 `{meta['router_model']}`, 심사 `{meta.get('judge_model', meta['model'])}`), "
+             f"{meta['count']}문항", "",
              "| 항목 | 결과 |", "| --- | --- |",
              f"| 종합 | 통과 {by_status['통과']} · 실패 {by_status['실패']} · 보류 {by_status['보류']} · 오류 {by_status['오류']} |",
              f"| 경로 | {rate(done, 'route_ok')} |",
              f"| SQL 결과 | {rate(done, 'sql_ok')} |",
              f"| 답변 기준 | {rate(done, 'answer_ok')} |",
              f"| SQL 질문 지연 | 평균 {sum(secs) / len(secs):.1f}초, 최대 {max(secs):.1f}초 |" if secs else "| SQL 질문 지연 | - |",
+             f"| SQL 질문 첫 토큰 | 평균 {sum(ft) / len(ft):.1f}초 |" if ft else "| SQL 질문 첫 토큰 | - |",
              f"| 토큰(심사 제외) | 합계 {sum(tokens):,}, 문항 평균 {sum(tokens) // max(len(tokens), 1):,} |",
              f"| 템플릿 | 적중 {sum(bool(r.get('template_hits')) for r in results)}문항, "
              f"새로 저장 {sum(len(r.get('saved_templates', [])) for r in results)}개 |", "",
