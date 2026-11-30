@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .config import Settings
 from .errors import AppException, ErrorCode, install_handlers
+from .jobs import Job, JobFailed, JobRunner
 from .mapping.llm import LLMMapper, openai_completion
 from .mapping.rules import RulesMapper
 from .mapping.templates import TemplateStore
@@ -79,6 +80,7 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
         return service
 
     ocr_holder: dict = {}
+    jobs = JobRunner(workers=1)  # OCR은 CPU를 다 쓰므로 한 번에 하나씩
 
     def get_ocr():
         """스캔 PDF용 로컬 OCR 엔진. 모델을 읽는 데 시간이 들어 처음 쓸 때 만든다."""
@@ -146,10 +148,8 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
                 "warnings": [i.model_dump() for i in draft.issues if i.level != IssueLevel.INFO]}
 
     # ------------------------------------------------------------ 원가 에이전트 (대화형)
-    @app.post("/v1/agent/sessions", response_model=AgentSession)
-    async def agent_start(file: UploadFile | None = File(None), files: list[UploadFile] | None = File(None),
-                          model_id: str | None = Form(None), gpu_count: int | None = Form(None), terms: str = Form("3,5")):
-        """청구서 하나(file) 또는 부서 문서 여러 개(files). 하나면 지금과 같은 흐름."""
+    async def read_uploads(file, files, terms) -> tuple[list[tuple[str, bytes]], list[int]]:
+        """파일 수·크기·계약 기간을 먼저 확인한다 (느린 PDF·OCR 읽기 전에 바로 알려 주게)."""
         uploads = [*(files or []), *([file] if file else [])]
         if not uploads:
             raise AppException(ErrorCode.FILE_REQUIRED)
@@ -159,7 +159,7 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
             years = [int(x) for x in terms.split(",") if x.strip()]
         except ValueError as exc:
             raise AppException(ErrorCode.INVALID_TERMS) from exc
-        blobs, total = [], 0  # 크기는 모두 먼저 확인한다 (느린 PDF·OCR 읽기 전에 바로 알려 주게)
+        blobs, total = [], 0
         for up in uploads:
             name = up.filename or "upload.xlsx"
             data = await up.read(settings.max_upload_bytes + 1)
@@ -169,22 +169,62 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
             if total > settings.max_total_upload_bytes:
                 raise AppException(ErrorCode.UPLOAD_TOO_LARGE, mb=mb(settings.max_total_upload_bytes))
             blobs.append((name, data))
+        return blobs, years
+
+    def start_session(blobs, years, model_id, gpu_count, job: Job | None = None) -> AgentSession:
+        """문서를 읽고(PDF는 OCR) 에이전트를 시작한다. job이 있으면 파일·쪽 진행률을 남긴다. (작업 스레드에서 부른다)"""
         docs = []
-        for name, data in blobs:
-            try:  # PDF·OCR은 오래 걸릴 수 있어 작업 스레드에서 (다른 요청을 막지 않게)
-                docs.append(await run_in_threadpool(extract, name, data,
-                                                    ocr=get_ocr() if name.lower().endswith(".pdf") else None,
-                                                    ocr_min_conf=settings.ocr_min_conf))
+        for i, (name, data) in enumerate(blobs):
+            if job is not None:
+                job.current, job.page, job.pages = name, 0, 0
+
+            def progress(page, pages, job=job):
+                if job is not None:
+                    job.page, job.pages = page, pages
+            try:
+                docs.append(extract(name, data, ocr=get_ocr() if name.lower().endswith(".pdf") else None,
+                                    ocr_min_conf=settings.ocr_min_conf, progress=progress))
             except UnsupportedFile as exc:
                 raise AppException(ErrorCode.UNSUPPORTED_FILE, reason=f"'{name}': {exc}") from exc
             except Exception as exc:  # noqa: BLE001 - 깨진 파일 등: 내부 오류 내용은 감추고 어느 파일인지만 알린다
                 log.warning("파일 읽기 실패 %s: %s", name, type(exc).__name__)
                 raise AppException(ErrorCode.FILE_UNREADABLE, name=name) from exc
+            if job is not None:
+                job.done = i + 1
+        if job is not None:
+            job.status, job.current = "analyzing", None
         try:
             with tracing.span("cost-agent.start", {"files": len(docs), "engine": settings.agent_engine}):
                 return agent.start_many(docs, Goal(model_id=model_id or None, gpu_count=gpu_count, terms_years=years))
         except AgentError as exc:
             raise AppException(ErrorCode.AGENT_INPUT, reason=str(exc)) from exc
+
+    @app.post("/v1/agent/sessions", response_model=AgentSession)
+    async def agent_start(file: UploadFile | None = File(None), files: list[UploadFile] | None = File(None),
+                          model_id: str | None = Form(None), gpu_count: int | None = Form(None), terms: str = Form("3,5")):
+        """청구서 하나(file) 또는 부서 문서 여러 개(files). 응답이 올 때까지 기다린다 (스캔 PDF가 많으면 /v1/agent/jobs)."""
+        blobs, years = await read_uploads(file, files, terms)
+        return await run_in_threadpool(start_session, blobs, years, model_id, gpu_count)
+
+    @app.post("/v1/agent/jobs", status_code=202)
+    async def agent_job_start(file: UploadFile | None = File(None), files: list[UploadFile] | None = File(None),
+                              model_id: str | None = Form(None), gpu_count: int | None = Form(None), terms: str = Form("3,5")):
+        """세션 시작을 백그라운드로: 크기만 확인하고 바로 작업 id를 돌려준다. 진행률은 GET /v1/agent/jobs/{id}."""
+        blobs, years = await read_uploads(file, files, terms)
+
+        def work(job: Job) -> dict:
+            try:
+                return start_session(blobs, years, model_id, gpu_count, job).model_dump(mode="json")
+            except AppException as exc:
+                raise JobFailed(exc.code.name, exc.message) from exc
+        return jobs.submit(len(blobs), work).view()
+
+    @app.get("/v1/agent/jobs/{job_id}")
+    def agent_job_get(job_id: str):
+        try:
+            return jobs.get(job_id)
+        except KeyError as exc:
+            raise AppException(ErrorCode.JOB_NOT_FOUND) from exc
 
     @app.get("/v1/agent/sessions/{session_id}", response_model=AgentSession)
     def agent_get(session_id: str):
