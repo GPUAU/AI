@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
 from app.agent.report import build_report
-from app.agent.report_html import build_report_html, formal
+from app.agent.report_html import VERDICT_REQUEST, build_report_html, formal
 from app.agent.verify import risks
 from app.config import Settings
 from app.main import create_app
@@ -17,8 +17,8 @@ def test_html_has_sections_and_numbers_from_session(tmp_path, detailed_doc):
     _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
     h = build_report_html(s)
     cand = float(s.simulation["candidatePrice"])
-    assert h.startswith("<!DOCTYPE html>") and "GPU 요금 제안 검토" in h
-    assert f"권고: {s.approval.verdict}" in h and f"${cand:.2f}" in h
+    assert h.startswith("<!DOCTYPE html>") and "요금(안) 승인 요청" in h
+    assert f"<b>{VERDICT_REQUEST[s.approval.verdict]}</b>" in h and f"${cand:.2f}" in h
     assert all(f"${t.price:.2f}" in h for t in s.terms)
     assert "자동 검증 7/7 통과" in h and all(formal(r) in h for r in risks(s))
     assert "원가 구성" in h and "결론을 바꿀 수 있는 가정" in h and "@media print" in h
@@ -47,8 +47,9 @@ def test_html_marks_finding_levels(tmp_path, detailed_doc):
     s.approval.findings = [Finding(code="TERM_BELOW_COST", level="재검토", message="5년 계약가가 원가보다 낮아요"),
                            Finding(code="MARKET_LOW", level="조건부", message="시장 최저가보다 낮아요")]
     h = build_report_html(s)
-    assert '<span class="badge b-rev">재검토</span> 5년 계약가가 원가보다 낮습니다' in h      # 보고서는 합니다체
-    assert '<span class="badge b-cond">조건부</span> 시장 최저가보다 낮습니다' in h
+    assert "<small>재검토 사유: 5년 계약가가 원가보다 낮습니다</small>" in h      # 근거 문장은 합니다체
+    assert "<small>근거: 시장 최저가보다 낮습니다</small>" in h
+    assert "사유를 확인하고 보고서에 남길 것" in h                                  # 할 일은 개조식
 
 
 def test_html_omits_breakdown_when_mismatch(tmp_path, detailed_doc):
@@ -136,7 +137,7 @@ def test_html_is_company_report_with_cost_derivation(tmp_path, detailed_doc):
         assert f"<b>{step}" in h
     cost = float(s.simulation["hourlyCost"])
     assert f"${cost:,.4f}" in h                                                       # 원가 단계 결과 = 원가 서버 값
-    assert "의사결정 요청" in h and "승인 조건" in h
+    assert all(x in h for x in ("1. 검토 결과", "2. 기간별 요금", "3. 승인 조건", "<b>붙임</b>"))
 
 
 def test_formal_turns_screen_sentences_into_report_tone():
@@ -150,9 +151,9 @@ def test_report_sentences_read_as_formal_prose(tmp_path, detailed_doc):
     """윤문(humanize-korean) 반영: 명사형 종결·대시 덧붙임·조사 오류 없이 합니다체 문장으로."""
     _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
     h = build_report_html(s)
-    assert "’을 권고" not in h
-    assert any(f"{v}</b> 권고합니다" in h for v in ("승인을", "조건부 승인을", "재검토를"))
-    assert "비쌈" not in h and "다시 확인<" not in h and "투자금 이자." not in h
+    assert "’을 권고" not in h and "권고합니다" not in h
+    assert any(f"<b>{v}</b>" in h for v in VERDICT_REQUEST.values())
+    assert "다시 확인<" not in h and "투자금 이자." not in h
     assert "제안하는 것을" not in h and "— 일치" not in h and "높게 보일 수 있습니다" in h
 
 
@@ -162,3 +163,17 @@ def test_position_sentence():
     assert position_sentence("사업자 중앙값 대비 +12% · 사업자 5곳 중 4곳보다 비쌈") == "사업자 중앙값보다 12% 높고 사업자 5곳 중 4곳보다 비쌉니다"
     assert position_sentence("사업자 중앙값 대비 -8% · 사업자 5곳 중 1곳보다 비쌈") == "사업자 중앙값보다 8% 낮고 사업자 5곳 중 1곳보다 비쌉니다"
     assert position_sentence("시장 최저가보다 낮음") == "시장 최저가보다 낮습니다"
+
+
+def test_first_page_is_company_summary(tmp_path, detailed_doc):
+    """1쪽: 요약 3줄 + 번호 절(개조식). 화면용 장식·파일명·에이전트 표기·같은 결론 반복이 없다."""
+    _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
+    h = build_report_html(s)
+    p1 = h.split('<section class="page">')[1]
+    assert '<table class="sum keep"><tr><th>요약</th>' in p1 and 2 <= p1.count("<p>□ ") <= 3
+    assert "보고 요지" not in p1 and "badge" not in p1 and "의사결정 요청" not in p1
+    assert s.draft.file_name not in p1 and "원가 에이전트" not in p1 and "주황" not in p1
+    assert "청구서 1건" in p1 and "프라이싱 담당" in p1
+    cost = float(s.simulation["hourlyCost"])
+    assert f"${cost:,.2f}" in p1 and f"${cost:,.3f}" not in p1                       # 1쪽은 센트까지
+    assert p1.count("정하고자 함") == 1                                              # 결론은 한 번만

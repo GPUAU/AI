@@ -1,7 +1,7 @@
 """승인 보고서 (사내 보고용 A4, 4쪽). 결재자가 '이 가격으로 제안해도 되는가'를 1쪽에서 판단하고,
 담당자는 2~4쪽에서 원가가 어떻게 계산됐는지 숫자로 따라가 검증한다. (설계 §4B-4)
 
-1쪽 요약: 결재란 · 보고 요지(권고와 근거) · 제안 요금 · 승인 조건 · 의사결정 요청
+1쪽 요약: 결재란 · 요약(3줄) · 1. 검토 결과 · 2. 기간별 요금 · 3. 승인 조건 · 붙임 — 사내 결재 문서의 개조식
 2쪽 원가 산정 근거: 시장 위치 · 계산식과 이번 숫자로 푼 계산 단계 · 청구서 원본 대조
 3쪽 구성과 가정: 원가 구성(업계 기준 비교) · 가정값과 출처 등급 · 민감도
 4쪽 검증과 기록: 자동 검증 · 담당자 결정 · 리스크 · 유의 사항
@@ -31,28 +31,38 @@ ITEM_KO = {"RACK_FACILITY": "랙·전원·냉각 설비", "ELECTRICITY": "전기
            "OTHER": "기타", "ACQUISITION": "서버·GPU 취득비", "FINANCING": "조달 금리"}
 METHOD_KO = {"REVENUE_MARGIN": "매출 기준 이익률", "COST_MARKUP": "원가 가산율", "MARKUP": "원가 가산율"}
 DECISION_KO = {"apply": "제안대로 고침", "proceed": "그대로 진행", "ack": "참고 확인", "fix": "돌아가서 고침"}
-# 조건부·재검토 사유 → 승인 전에 할 일
+# 조건부·재검토 사유 → 승인 전에 할 일 (1쪽 승인 조건, 개조식)
 CONDITION = {
-    "NO_FINANCING": "조달 금리를 확정해 원가에 반영한 뒤 이익률을 다시 확인합니다",
-    "THIN_BREAKEVEN": "가동률 모니터링 조건을 붙이거나 할인율을 낮춰 손익분기 여유를 확보합니다",
-    "MARKET_OUT_KEPT": "시장 범위 밖으로 제안하는 이유(전략적 진입 등)를 영업 계획에 적습니다",
-    "ODD_MIX": "업계 기준과 크게 다른 비용 묶음이 빠짐없이 들어갔는지 담당 부서와 확인합니다",
-    "THIN_MARKET": "시장 비교 표본이 적으므로 시장을 더 조사한 뒤 확정합니다",
-    "EXAMPLE_IN_TOP2": "결론을 크게 바꾸는 가정을 실제 값으로 바꿉니다",
-    "MISSING_EXAMPLE": "예시값으로 넣은 누락 비용을 실제 계약 금액으로 바꿉니다",
-    "MISSING_EXCLUDED": "제외한 비용을 확인해 원가에 넣은 뒤 다시 산정합니다",
-    "PLAN_MISMATCH": "사업기획팀 검산과 차이가 나는 원인을 확인합니다",
-    "BENCH_WARN": "업계 기준과 크게 다른 값의 출처를 확인합니다",
-    "PRICE_BELOW_COST": "원가보다 낮은 기간별 가격은 할인율을 낮춰 원가 이상으로 맞춥니다",
-    "COST_ABOVE_MARKET": "취득비·가동률 등 원가 가정을 다시 검토합니다",
-    "BREAKDOWN_MISMATCH": "원가 항목과 원가 서버 결과가 맞지 않는 원인을 확인합니다",
+    "NO_FINANCING": "조달 금리를 확정해 원가에 반영한 뒤 이익률을 다시 확인할 것",
+    "THIN_BREAKEVEN": "가동률 모니터링 조건을 붙이거나 할인율을 낮춰 손익분기 여유를 확보할 것",
+    "MARKET_OUT_KEPT": "시장 범위 밖으로 제안하는 이유(전략적 진입 등)를 영업 계획에 적을 것",
+    "ODD_MIX": "업계 기준과 크게 다른 비용 묶음이 빠짐없이 들어갔는지 담당 부서와 확인할 것",
+    "THIN_MARKET": "시장 비교 표본이 적으므로 시장을 더 조사한 뒤 확정할 것",
+    "EXAMPLE_IN_TOP2": "결론을 크게 바꾸는 가정을 실제 값으로 바꿀 것",
+    "MISSING_EXAMPLE": "예시값으로 넣은 누락 비용을 실제 계약 금액으로 바꿀 것",
+    "MISSING_EXCLUDED": "제외한 비용을 확인해 원가에 넣은 뒤 다시 산정할 것",
+    "PLAN_MISMATCH": "사업기획팀 검산과 차이가 나는 원인을 확인할 것",
+    "BENCH_WARN": "업계 기준과 크게 다른 값의 출처를 확인할 것",
+    "PRICE_BELOW_COST": "원가보다 낮은 기간별 가격은 할인율을 낮춰 원가 이상으로 맞출 것",
+    "COST_ABOVE_MARKET": "취득비·가동률 등 원가 가정을 다시 검토할 것",
+    "BREAKDOWN_MISMATCH": "원가 항목과 원가 서버 결과가 맞지 않는 원인을 확인할 것",
 }
 FORMAL = [("이에요", "입니다"), ("예요", "입니다"), ("않았어요", "않았습니다"), ("달라요", "다릅니다"), ("없어요", "없습니다"),
           ("있어요", "있습니다"), ("했어요", "했습니다"), ("돼요", "됩니다"), ("해요", "합니다"), ("어요", "습니다"), ("아요", "습니다")]
 
 
-# 결론(권고)을 문장으로: '조건부'를 권고합니다 → 조건부 승인을 권고합니다
-VERDICT_SENTENCE = {"승인 권고": "승인을", "조건부": "조건부 승인을", "재검토": "재검토를"}
+# 1쪽 요약 첫 줄의 요청: 판정 → 무엇을 요청하는지
+VERDICT_REQUEST = {"승인 권고": "승인 요청", "조건부": "조건부 승인 요청", "재검토": "재검토 필요"}
+_GAEJO = [("비쌉니다", "비쌈"), ("높습니다", "높음"), ("낮습니다", "낮음"), ("있습니다", "있음"), ("입니다", "임")]
+
+
+def _gaejo(text: str) -> str:
+    """합니다체 끝맺음을 개조식(~음·~임)으로 (1쪽 요약용)."""
+    t = str(text or "").rstrip(".")
+    for x, y in _GAEJO:
+        if t.endswith(x):
+            return t[: -len(x)] + y
+    return t
 
 
 def position_sentence(pos: str) -> str:
@@ -222,12 +232,20 @@ p{{margin:0 0 6px}}.muted{{color:#6B7280}}
 .approval th{{background:#F4F5F7;font-weight:600;border:.6pt solid #B8BDC4;padding:3px 0;width:62px}}
 .approval td{{border:.6pt solid #B8BDC4;height:44px}}
 .approval .side{{width:18px;background:#F4F5F7;font-weight:600;writing-mode:vertical-rl;letter-spacing:.3em}}
-.summary{{border:.8pt solid #1A1D21;padding:12px 14px;margin:6px 0 4px}}
-.summary .tag{{display:inline-block;font-size:8pt;font-weight:700;color:#fff;background:#1A1D21;padding:1px 7px;margin-bottom:6px}}
-.summary .tag+.tag{{margin-left:4px}}
-.summary .t-cond{{background:#9A4A00}}.summary .t-rev{{background:#B0102A}}.summary .t-ok{{background:#14663F}}
-.summary .lead{{font-size:11.2pt;font-weight:600;line-height:1.55;margin:0 0 6px}}
-.summary ul{{margin:0;padding-left:15px;color:#33383F}}
+table.sum{{width:100%;border-collapse:collapse;margin:8px 0 2px;border-top:1.2pt solid #1A1D21;border-bottom:.8pt solid #1A1D21}}
+table.sum th{{width:54px;background:#F4F5F7;font-weight:700;font-size:9.6pt;letter-spacing:.5em;padding-left:.5em;border-right:.6pt solid #C9CDD3}}
+table.sum td{{padding:8px 13px}}
+table.sum p{{margin:2px 0;padding-left:14px;text-indent:-14px;font-size:9.8pt}}
+h2.num{{border-left:0;padding-left:0;font-size:10.8pt;margin:15px 0 6px}}
+h2 .unit{{float:right;font-weight:400;font-size:7.8pt;color:#6B7280;margin-top:3px}}
+ul.k{{list-style:none;margin:0;padding:0}}
+ul.k>li{{padding-left:14px;text-indent:-14px;margin:3px 0}}ul.k>li::before{{content:"□ "}}
+ul.k ul{{list-style:none;margin:1px 0;padding:0 0 0 14px;color:#33383F;font-size:8.8pt}}
+ul.k ul li{{padding-left:10px;text-indent:-10px}}ul.k ul li::before{{content:"- "}}
+ol.c{{list-style:none;margin:0;padding:0;counter-reset:c}}
+ol.c>li{{counter-increment:c;padding-left:21px;text-indent:-21px;margin:4px 0}}ol.c>li::before{{content:"(" counter(c) ") "}}
+ol.c small{{display:block;text-indent:0;color:#6B7280;font-size:8.2pt}}
+.att{{margin-top:14px;padding-top:7px;border-top:.6pt solid #C9CDD3;font-size:8.5pt;color:#33383F}}.att b{{margin-right:9px}}
 table.t{{width:100%;border-collapse:collapse;font-size:8.8pt}}
 table.t th{{text-align:left;font-weight:600;color:#4B5159;background:#F4F5F7;border-top:.8pt solid #1A1D21;border-bottom:.6pt solid #C9CDD3;padding:4px 7px}}
 table.t td{{border-bottom:.5pt solid #E1E4E8;padding:4px 7px;vertical-align:top}}
@@ -237,8 +255,6 @@ table.t tr.hl td{{background:#FFF7F8}}
 .neg{{color:#B0102A;font-weight:600}}.warn-t{{color:#9A4A00;font-weight:600}}.ok-t{{color:#14663F}}
 .badge{{display:inline-block;font-size:7.6pt;font-weight:600;padding:0 5px;border:.6pt solid currentColor;line-height:1.5;white-space:nowrap}}
 .b-cond{{color:#9A4A00}}.b-rev{{color:#B0102A}}.b-fix{{color:#14663F}}.b-g{{color:#6B7280}}
-.cond ol{{margin:0;padding-left:16px}}.cond li{{margin-bottom:4px}}.cond li small{{color:#6B7280;display:block}}
-.decide{{background:#F4F5F7;padding:10px 14px;margin-top:10px}}.decide b{{display:block;margin-bottom:3px}}
 .chart{{width:100%;height:auto;display:block;font-family:Pretendard,sans-serif}}
 .chart .axis{{stroke:#B8BDC4;stroke-width:1}}.chart .range{{fill:#E6E8EC}}.chart .median{{stroke:#1A1D21;stroke-width:1.5}}
 .chart .cost{{stroke:#6B7280;stroke-width:1.2;stroke-dasharray:3 2}}.chart .me{{fill:#EA002C;stroke:#fff;stroke-width:2}}
@@ -294,7 +310,7 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
     now = datetime.now(KST)
     doc_no = f"GPU-COST-{now:%Y%m%d}-{s.id[:6].upper()}"
     font, logo = _assets()
-    source = (f"부서 문서 {len(s.docs)}개" if s.sheet is not None and s.docs else f"청구서 {d.file_name}" if d else "")
+    source = (f"부서 문서 {len(s.docs)}건" if s.sheet is not None and s.docs else "청구서 1건" if d else "")
 
     # 원가 항목 (원화·달러 연간). 사내 인건비·판관비는 운영비에 합쳐 들어가므로 따로 보인다.
     inhouse = _f(a.get("inhouse_annual"))
@@ -320,71 +336,96 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
     rate = _f(aa.get("annualInterestRateUsed"))
     krw_total = sum(x[2] for x in rows_cost if x[2] is not None)
 
-    H: list[str] = [f'<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>GPU 요금 제안 검토 보고서 — {e(model)} {gpus}장</title>'
+    H: list[str] = [f'<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>{e(model)} {gpus}장 GPU 서비스 요금(안) 승인 요청</title>'
                     f'<style>{_css(font, doc_no)}</style></head><body>']
     # 인쇄 창의 'PDF로 저장'으로 내려받는다 (서버에 PDF 라이브러리를 두지 않는다). ?print=1이면 열자마자 인쇄 창을 띄운다.
     H.append('<div class="tools"><button type="button" class="primary" onclick="window.print()">PDF로 저장</button></div>'
              "<script>if(new URLSearchParams(location.search).get('print')==='1')"
              "addEventListener('load',function(){setTimeout(function(){window.print()},300)});</script>")
     logo_img = f'<img src="data:image/png;base64,{logo}" alt="SK telecom">' if logo else '<b>SK telecom</b>'
-    runhead = f'<div class="runhead">{logo_img}<span>GPU 요금 제안 검토 보고서 · {doc_no}</span></div>'
+    runhead = f'<div class="runhead">{logo_img}<span>문서번호 {doc_no} · 내부용</span></div>'
 
-    # ---------- 1쪽: 요약
-    vs = VERDICT_SENTENCE.get(verdict, f"‘{verdict}’를")
-    lead = e(_t(f"{model} {gpus}장 GPU 서비스를 GPU·시간당 {_usd(cand)}({method} {_pct(margin)})로 "
-                f"제안하는 안에 대해 {vs} 권고합니다.")).replace(e(vs), f"<b>{e(vs)}</b>", 1)
-    basis = [f"원가 {_usd(cost)}에 제안가 {_usd(cand)}이면 이익률 {_pct(margin)}를 확보합니다"
-             + (f"(손익분기 가동률 {_pct(be['candidate'])}, 가정 {_pct(util)})." if be.get("candidate") is not None else ".")]
+    # ---------- 1쪽: 요약 (사내 결재 문서 형식 — 요약 칸 + 번호 절 + 개조식)
+    # 개조식 줄은 윤문(_t)에 넣지 않는다: 윤문 지시가 합니다체라 '~함'을 문장체로 바꿀 수 있다.
+    request = VERDICT_REQUEST.get(verdict, verdict)
+    be_c = be.get("candidate")
+    is_rev = a.get("pricing_method") == "REVENUE_MARGIN"
+    margin_txt = f"{method} {_pct(margin)}"
+    market_short = market_line = market_sub = ""
     if m and m.count and m.min is not None:
+        rng = f"{_usd(m.min)}~{_usd(m.max or m.min)}"
         if cand < m.min:
-            basis.append(f"제안가는 시장 공개가 최저 {_usd(m.min)}보다 {_pct(1 - cand / m.min)} 낮아, 가격 경쟁력은 높지만 이익 여지를 남겨 두는 안입니다.")
+            market_short = f"시장 공개가 최저({_usd(m.min)})보다 {_pct(1 - cand / m.min)} 낮음"
+            market_line = f"제안가는 시장 공개가 범위({rng})보다 낮음"
+            market_sub = f"최저가보다 {_pct(1 - cand / m.min)} 낮아 가격 경쟁력은 있으나, 시장 수준으로 받을 때보다 이익이 적음"
         elif m.max is not None and cand > m.max:
-            basis.append(f"제안가는 시장 공개가 최고 {_usd(m.max)}보다 {_pct(cand / m.max - 1)} 높아 수주 경쟁력을 확인해야 합니다.")
+            market_short = f"시장 공개가 최고({_usd(m.max)})보다 {_pct(cand / m.max - 1)} 높음"
+            market_line = f"제안가는 시장 공개가 범위({rng})보다 높음"
+            market_sub = f"최고가보다 {_pct(cand / m.max - 1)} 높아 수주 경쟁력을 확인해야 함"
         else:
-            basis.append(f"제안가는 시장 공개가 범위({_usd(m.min)}~{_usd(m.max or m.min)}) 안입니다. {position_sentence(m.position)}.")
-    if not (ap and ap.interest_applied):
-        basis.append("금융비용(이자)은 원가에 포함되지 않아 실제 이익률은 이보다 낮을 수 있습니다.")
-    vtag = {"재검토": "t-rev", "조건부": "t-cond", "승인 권고": "t-ok"}.get(verdict, "")
+            market_short = f"시장 공개가 범위({rng}) 안"
+            market_line = f"제안가는 시장 공개가 범위({rng}) 안에 있음"
+            market_sub = _gaejo(position_sentence(m.position))
+    no_interest = not (ap and ap.interest_applied)
+    tail = [x for x in (market_short, "이자 비용은 원가에 넣지 않음" if no_interest else "") if x]
+    sum3 = ", ".join(tail) + (f" → 승인 조건 {len(found)}건" if found else "")
+    summary = [f"{e(model)} {gpus}장 온디맨드 요금을 <b>GPU·시간당 {_usd(cand)}</b>로 정하고자 함 (<b>{e(request)}</b>)",
+               e(f"원가 {_usd(cost)}, {margin_txt}." + (f" 가동률 {_pct(be_c)} 이상이면 이익 (계획 {_pct(util)})" if be_c is not None else ""))]
+    if sum3:
+        summary.append(e(sum3))
 
     H.append('<section class="page">' + runhead)
-    H.append(f'''<div class="title-row"><div><h1>{e(model)} {gpus}장 GPU 서비스<br>요금 제안 검토 보고서</h1>
-<dl class="meta"><dt>보고 일자</dt><dd>{now:%Y년 %m월 %d일}</dd><dt>대상</dt><dd>{e(model)} × {gpus}장 · 온디맨드 기준</dd>
-<dt>원가 근거</dt><dd>{e(source)} · 가정값 {len(a.get("sources") or {})}건</dd><dt>작성</dt><dd>원가 에이전트 산정 · 담당자 검토</dd></dl></div>
+    H.append(f'''<div class="title-row"><div><h1>{e(model)} {gpus}장 GPU 서비스<br>요금(안) 승인 요청</h1>
+<dl class="meta"><dt>작성</dt><dd>프라이싱 담당 · {now:%Y. %m. %d.}</dd><dt>대상</dt><dd>{e(model)} {gpus}장, 온디맨드 요금</dd>
+<dt>근거</dt><dd>{e(source)}, 가정값 {len(a.get("sources") or {})}건 (붙임 1)</dd></dl></div>
 <table class="approval"><tr><td class="side" rowspan="2">결재</td><th>담당</th><th>팀장</th><th>본부장</th></tr><tr><td></td><td></td><td></td></tr></table></div>''')
-    H.append(f'<div class="summary keep"><span class="tag">보고 요지</span><span class="tag {vtag}">권고: {e(verdict)}</span>'
-             f'<p class="lead">{lead}</p><ul>{"".join(f"<li>{e(_t(x))}</li>" for x in basis)}</ul></div>')
+    H.append('<table class="sum keep"><tr><th>요약</th><td>' + "".join(f"<p>□ {x}</p>" for x in summary) + "</td></tr></table>")
 
-    H.append('<h2>제안 요금 <small>USD / GPU·시간, 부가세 별도</small></h2><table class="t keep"><tr><th>구분</th><th class="n">요금</th>'
-             '<th class="n">할인</th><th class="n">원가 대비</th><th class="n">손익분기 가동률</th><th class="n">가정 가동률과 여유</th></tr>')
-    H.append(f'<tr><td>원가 (최저 수용가)</td><td class="n">{_usd(cost, 3)}</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>')
-    prices = [("제안가", cand, be.get("candidate"), None)] + [(f"{t.years}년 계약가", t.price, be.get(f"{t.years}y"), t.discount_rate) for t in s.terms]
+    res = [(f"원가는 GPU·시간당 {_usd(cost)}, 제안가 {_usd(cand)}로 팔면 "
+            + (f"매출의 {_pct(margin)}가 이익으로 남음" if is_rev else f"원가에 {_pct(margin)}를 더한 가격임"),
+            f"가동률이 {_pct(be_c)} 아래로 떨어져야 손실 (계획 가동률 {_pct(util)}, 여유 {(util - be_c) * 100:.0f}%p)"
+            if be_c is not None else "")]
+    if market_line:
+        res.append((market_line, market_sub))
+    if no_interest:
+        res.append((f"조달 금리(이자)는 원가에 넣지 않았으므로 실제 이익률은 {_pct(margin)}보다 낮을 수 있음", ""))
+    H.append('<h2 class="num">1. 검토 결과</h2><ul class="k keep">' + "".join(
+        f"<li>{e(main)}" + (f"<ul><li>{e(sub)}</li></ul>" if sub else "") + "</li>" for main, sub in res) + "</ul>")
+
+    H.append(f'<h2 class="num">2. 기간별 요금 <span class="unit">USD / GPU·시간, 부가세 별도</span></h2><table class="t keep">'
+             f'<tr><th>구분</th><th class="n">요금</th><th class="n">할인율</th><th class="n">원가 대비</th>'
+             f'<th class="n">손익분기 가동률</th><th class="n">여유 (계획 {_pct(util)})</th></tr>'
+             f'<tr><td>원가</td><td class="n">{_usd(cost)}</td><td class="n">-</td><td class="n">-</td><td class="n">-</td><td class="n">-</td></tr>')
+    prices = [("제안가", cand, be.get("candidate"), None)] + [(f"{t.years}년 계약", t.price, be.get(f"{t.years}y"), t.discount_rate) for t in s.terms]
+    thin: list[tuple[str, bool]] = []
     for label, p, b, disc in prices:
         room = (util - b) * 100 if b is not None else None
-        cls = "neg" if p < cost - 1e-9 else ("warn-t" if room is not None and room < 10 else "")
-        vs = f"{(p / cost - 1) * 100:+.1f}%" if cost else "—"
-        H.append(f'<tr class="{"hl" if label == "제안가" else ""}"><td><b>{label}</b></td><td class="n"><b>{_usd(p, 3)}</b> <small class="muted">{_usd(p)}</small></td>'
-                 f'<td class="n">{"—" if disc is None else _pct(disc)}</td><td class="n {cls}">{vs}</td>'
-                 f'<td class="n">{"—" if b is None else _pct(b, 1)}</td><td class="n {cls}">{"—" if room is None else f"{room:+.1f}%p"}</td></tr>')
-    H.append('</table><p class="note">손익분기 가동률 = 가정 가동률 × 원가 ÷ 요금. 여유가 10%p 미만이면 주황, 원가보다 낮으면 빨강으로 표시합니다.</p>')
+        below = cost > 0 and p < cost - 0.005  # 표시 자릿수(센트)보다 작은 차이는 같은 값으로 본다
+        none_left = below or (room is not None and room < 0.5)
+        if none_left and label != "제안가":
+            thin.append((label, below))
+        pct = (p / cost - 1) * 100 if cost else None
+        vs = "-" if pct is None else ("0%" if abs(pct) < 0.5 else f"{pct:+.0f}%")
+        cls = ' class="n neg"' if none_left else ' class="n"'
+        room_txt = "-" if room is None else ("없음" if none_left else f"{room:.0f}%p")
+        strong = (lambda x: f"<b>{x}</b>") if label == "제안가" else (lambda x: x)
+        H.append(f'<tr><td>{strong(label)}</td><td class="n">{strong(_usd(p))}</td><td class="n">{"-" if disc is None else _pct(disc)}</td>'
+                 f'<td{cls}>{vs}</td><td class="n">{"-" if b is None else _pct(b)}</td><td{cls}>{room_txt}</td></tr>')
+    note = "손익분기 가동률 = 계획 가동률 × 원가 ÷ 요금."
+    for label, below in thin:
+        note += (f" {label}가는 원가보다 낮아 계획 가동률에서도 손실임." if below
+                 else f" {label}가는 원가와 같아 가동률이 계획보다 낮아지면 바로 손실임.")
+    H.append(f'</table><p class="note">{e(note)}</p>')
 
-    H.append('<h2>승인 조건 <small>권고 판정의 근거와, 승인 전에 할 일</small></h2><div class="cond keep">')
-    if found or applied:
-        H.append("<ol>")
-        for f in found:
-            b = {"재검토": "b-rev", "조건부": "b-cond"}.get(f.level, "b-g")
-            H.append(f'<li><span class="badge {b}">{e(f.level)}</span> {e(_t(formal(f.message)))}'
-                     f'<small>→ {e(_t(CONDITION.get(f.code, "사유를 확인하고 보고서에 남김")))}</small></li>')
-        for x in applied:
-            H.append(f'<li><span class="badge b-fix">고침</span> {e(_t(formal(x["message"])))}'
-                     f'<small>→ 승인 검토에서 제안대로 고침: {e(x["label"])} ({e(x["effect"])})</small></li>')
-        H.append("</ol>")
+    H.append('<h2 class="num">3. 승인 조건</h2>')
+    if found:
+        H.append('<ol class="c keep">' + "".join(
+            f'<li>{e(CONDITION.get(f.code, "사유를 확인하고 보고서에 남길 것"))}'
+            f'<small>{"재검토 사유" if f.level == "재검토" else "근거"}: {e(_t(formal(f.message)))}</small></li>' for f in found) + "</ol>")
     else:
-        H.append('<p class="ok-t">승인 전에 확인할 점이 없습니다.</p>')
-    H.append("</div>")
-    terms_txt = f", {' · '.join(f'{t.years}년' for t in s.terms)} 약정가 {' / '.join(_usd(t.price) for t in s.terms)}" if s.terms else ""
-    cond_txt = "위 승인 조건을 전제로 " if found else ""
-    decide = _t(f"{model} {gpus}장 서비스를 제안가 {_usd(cand)}{terms_txt}로 제안하는 안을 {cond_txt}승인해 주시기 바랍니다.")
-    H.append(f'<div class="decide keep"><b>의사결정 요청</b>{e(decide)}</div></section>')
+        H.append('<p class="ok-t">승인 전에 확인할 점이 없음</p>')
+    fixed = f" (승인 검토에서 고친 {len(applied)}건 포함)" if applied else ""
+    H.append(f'<div class="att"><b>붙임</b>1. 원가 계산 과정 &nbsp; 2. 원가 구성 및 민감도 &nbsp; 3. 검증 결과 및 처리 이력{e(fixed)}</div></section>')
 
     # ---------- 2쪽: 원가 산정 근거
     H.append('<section class="page">' + runhead)
