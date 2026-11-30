@@ -123,7 +123,7 @@ pytest
 | 환경변수 | 기본값 | 설명 |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | (없음) | 있으면 LLM 매퍼 사용 |
-| `OPENAI_MODEL` | `gpt-6.2-sol` | Structured Outputs(json_schema) 지원 모델 |
+| `OPENAI_MODEL` | `gpt-6.2-astra` | Structured Outputs(json_schema) 지원 모델 |
 | `MAPPER` | `auto` | `auto` / `openai` / `rules` |
 | `SPRING_URL` | `http://backend` | BE 서비스 주소 (클러스터 안) |
 | `TEMPLATE_DIR` | `./data/templates` | 확정 템플릿 저장 위치 |
