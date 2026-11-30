@@ -68,6 +68,15 @@ def build_server(settings: Settings, readonly: bool = False, embedder: Embedder 
         return await db.run_query(state.pool, sql, state.settings.max_rows)
 
     @mcp.tool(annotations=READ_ONLY)
+    async def lookup_sources(ctx: Context, providers: list[str] | None = None, models: list[str] | None = None,
+                             countries: list[str] | None = None, contracts: list[str] | None = None) -> dict:
+        """답변 근거의 출처 링크와 수집 시각 범위. 현재 가격표(listed)에서 사업자·모델·국가(ISO)·계약 유형으로 거른다.
+        고정 SQL이라 검증이 필요 없다. 조건이 하나도 없으면 빈 목록."""
+        state: AppState = ctx.request_context.lifespan_context
+        return await db.lookup_sources(state.pool, {"providers": providers, "models": models,
+                                                    "countries": countries, "contracts": contracts})
+
+    @mcp.tool(annotations=READ_ONLY)
     async def search_templates(question: str, ctx: Context, context: dict | None = None) -> dict:
         """SQL을 만들기 전에 검증된(approved) 쿼리 템플릿을 찾는다. question은 혼자 읽어도 뜻이 통하는 질문,
         context는 계약 유형(contract_type)·통화(currency) 같은 조건. 값을 빈칸으로 바꿔 임베딩한 뒤 유사도와

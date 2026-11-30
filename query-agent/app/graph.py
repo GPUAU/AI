@@ -42,12 +42,39 @@ class QState(TypedDict, total=False):
     last_error: str | None  # 방금 단계의 오류. 없으면 다음 단계로
     attempts: int
     result: dict | None
+    provenance: dict | None  # 답변 근거의 출처 링크·수집 시각(lookup_sources)
     answer: str | None
     saved_template_id: int | None  # 이번 턴에 pending으로 저장한 템플릿
 
 
 TURN_FIELDS = {"question": None, "route": None, "template": None, "selected_views": [], "schema_retry": False,
-               "sql": None, "notes": [], "errors": [], "last_error": None, "attempts": 0, "saved_template_id": None, "result": None, "answer": None}
+               "sql": None, "notes": [], "errors": [], "last_error": None, "attempts": 0, "saved_template_id": None, "result": None, "provenance": None, "answer": None}
+
+# 결과 열 → 출처 조회 조건. 결과에 그 열이 있으면 결과 값을, 없으면 라우터가 뽑은 조건을 쓴다
+SOURCE_COLUMNS = {"providers": (("provider_name", "provider"), "provider"),
+                  "models": (("model_name", "model"), "model"),
+                  "countries": (("country_code", "country"), "country"),
+                  "contracts": (("contract_type", "contract"), "contract_type")}
+CURRENT_VIEWS = {"offer_latest", "commitment_discount"}  # 출처 조회가 현재 가격표 기준이라 이 뷰만 쓴 답에만 붙인다
+
+
+def source_filters(result: dict, context: dict | None) -> dict:
+    context, out = context or {}, {}
+    for key, (columns, ctx_key) in SOURCE_COLUMNS.items():
+        column = next((c for c in columns if c in result["columns"]), None)
+        if column:
+            i = result["columns"].index(column)
+            values = sorted({str(row[i]) for row in result["rows"] if row[i] is not None})
+            if values:
+                out[key] = values
+        elif context.get(ctx_key):
+            out[key] = [str(context[ctx_key])]
+    return out
+
+
+def has_data(result: dict) -> bool:
+    """0건 집계(count 0, 나머지 NULL)는 근거가 없다."""
+    return any(v not in (None, 0) for row in result["rows"] for v in row)
 
 
 def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
@@ -157,6 +184,22 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
             write({"type": "token", "text": piece})  # FastAPI가 SSE token 이벤트로 보낸다
         return {"answer": "".join(parts).strip()}
 
+    async def sources(state: QState) -> dict:
+        """출처·수집 시각은 코드가 붙인다(LLM이 만들지 않음). 답변 뒤에 돌아 첫 토큰을 늦추지 않는다.
+        현재 가격표 뷰만 쓴 답, 데이터가 있는 결과에만. 실패해도 답변은 그대로(best-effort)."""
+        result = state.get("result")
+        if (not result or not has_data(result) or "lookup_sources" not in tools.names
+                or not views_in(state["sql"]) or not views_in(state["sql"]) <= CURRENT_VIEWS):
+            return {}
+        try:
+            found = await tools.call("lookup_sources", source_filters(result, state.get("context")))
+        except Exception:  # noqa: BLE001
+            return {}
+        if not found.get("ok"):
+            return {}
+        return {"provenance": {"sources": found["sources"], "collected_at": found["collected_at"],
+                               "truncated": found["truncated"]}}
+
     async def save_template(state: QState) -> dict:
         """새로 만든 템플릿으로 답했으면 pending으로 저장한다(best-effort, 실패해도 답변은 그대로)."""
         template = state.get("template")
@@ -180,7 +223,7 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
     async def finish(state: QState) -> dict:
         # 쿼리 결과 원본은 대화 상태에 남기지 않는다
         messages = [*state["messages"], {"role": "assistant", "content": state.get("answer") or ""}]
-        return {"messages": messages[-20:], "result": None}
+        return {"messages": messages[-20:], "result": None, "provenance": None}
 
     def after_router(state: QState) -> Literal["template_search", "finish"]:
         return "template_search" if state["route"] == "sql" else "finish"
@@ -207,7 +250,7 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
     g = StateGraph(QState)
     for name, fn in [("start_turn", start_turn), ("router", router), ("template_search", template_search),
                      ("schema", schema), ("make_template", make_template), ("make_sql", make_sql),
-                     ("validate", validate), ("execute", execute), ("answer", answer),
+                     ("validate", validate), ("execute", execute), ("answer", answer), ("sources", sources),
                      ("save_template", save_template),
                      ("give_up", give_up), ("finish", finish)]:
         g.add_node(name, fn)
@@ -220,7 +263,8 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
     g.add_edge("make_sql", "validate")
     g.add_conditional_edges("validate", after_validate)
     g.add_conditional_edges("execute", after_execute)
-    g.add_edge("answer", "save_template")
+    g.add_edge("answer", "sources")
+    g.add_edge("sources", "save_template")
     g.add_edge("save_template", "finish")
     g.add_edge("give_up", "finish")
     g.add_edge("finish", END)

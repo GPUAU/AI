@@ -12,9 +12,10 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
     막힌 질문은 원문을 상태·로그에 남기지 않는다."""
     if is_sensitive(text):
         yield {"type": "answer", "route": "blocked", "answer": BLOCKED_ANSWER, "notes": [], "path": None,
-               "row_count": None, "truncated": None}
+               "row_count": None, "truncated": None, "sources": [], "collected_at": None,
+               "sources_truncated": False}
         return
-    answer, route, notes, result, path = None, None, [], None, None
+    answer, route, notes, result, path, prov = None, None, [], None, None, None
     config = {"configurable": {"thread_id": thread_id}, "metadata": metadata or {}}
     async for mode, chunk in graph.astream({"input": text}, config, stream_mode=["updates", "custom"]):
         if mode == "custom":
@@ -40,9 +41,13 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
                 result = data["result"]
                 yield {"type": "result", "columns": result["columns"], "rows": result["rows"],
                        "row_count": result["row_count"], "truncated": result["truncated"]}
+            if node == "sources" and data.get("provenance"):
+                prov = data["provenance"]
             if data.get("last_error"):
                 yield {"type": "retry", "node": node, "error": data["last_error"]}
             if data.get("answer"):
                 answer = data["answer"]
     yield {"type": "answer", "route": route, "answer": answer, "notes": notes, "path": path,
-           "row_count": result["row_count"] if result else None, "truncated": result["truncated"] if result else None}
+           "row_count": result["row_count"] if result else None, "truncated": result["truncated"] if result else None,
+           "sources": (prov or {}).get("sources", []), "collected_at": (prov or {}).get("collected_at"),
+           "sources_truncated": bool((prov or {}).get("truncated"))}

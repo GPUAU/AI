@@ -37,7 +37,7 @@ async def call(client, name, args):
 async def test_lists_tools_and_resources(settings):
     async with Client(build_server(settings)) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
-        assert tools == {"validate_sql", "run_query", "search_templates", "save_template"}
+        assert tools == {"validate_sql", "run_query", "lookup_sources", "search_templates", "save_template"}
     async with Client(build_server(settings, readonly=True)) as client:
         assert "save_template" not in {t.name for t in (await client.list_tools()).tools}
         resources = {str(r.uri) for r in (await client.list_resources()).resources}
@@ -94,3 +94,15 @@ async def test_array_result_is_json(settings):
         r = await call(client, "run_query", {"sql": "SELECT contract_type, array_agg(effective_usd_gpu_hour) AS p "
                                                     "FROM offer_latest WHERE model_name = 'H100' GROUP BY 1"})
         assert r["ok"] and isinstance(r["rows"][0][1][0], float)
+
+
+async def test_lookup_sources(settings):
+    async with Client(build_server(settings)) as client:
+        got = await call(client, "lookup_sources", {"providers": ["AWS"], "models": ["H100"], "contracts": ["on_demand"]})
+        none = await call(client, "lookup_sources", {})
+        injected = await call(client, "lookup_sources", {"providers": ["AWS' OR '1'='1"]})
+    assert got["ok"] and got["sources"] and {s["provider"] for s in got["sources"]} == {"AWS"}
+    assert all(s["url"] and s["offers"] > 0 for s in got["sources"])
+    assert got["collected_at"]["min"] <= got["collected_at"]["max"]
+    assert none == {"ok": True, "sources": [], "collected_at": None, "truncated": False}  # 조건 없으면 조회 안 함
+    assert injected["ok"] and injected["sources"] == []  # 값은 바인딩되어 SQL이 바뀌지 않는다
