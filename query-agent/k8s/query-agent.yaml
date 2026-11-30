@@ -30,7 +30,7 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
-      terminationGracePeriodSeconds: 45  # 진행 중인 답변(보통 15초 안팎)을 마치고 내린다
+      terminationGracePeriodSeconds: 75  # 진행 중인 답변(astra 평균 24초, 최대 48초)을 마치고 내린다. uvicorn은 60초
       containers:
         - name: query-agent
           image: IMAGE_PLACEHOLDER
@@ -38,8 +38,11 @@ spec:
             - name: http
               containerPort: 8000
           env:
+            # 모델 비교(sol vs astra): docs/query-agent-evaluation.md. astra가 통과 31.7 vs 29.3, 첫 토큰 +5.5초
             - name: OPENAI_MODEL
-              value: gpt-6.2-sol
+              value: gpt-6.2-astra  # 템플릿·SQL 생성, 답변
+            - name: ROUTER_MODEL
+              value: gpt-6.2-astra  # 라우터·뷰 선택. 없으면 OPENAI_MODEL
             - name: EMBEDDING_MODEL
               value: text-embedding-3-small  # 바꾸면 template_admin reembed로 저장된 벡터를 다시 만든다
             - name: QUERY_TIMEOUT_MS
