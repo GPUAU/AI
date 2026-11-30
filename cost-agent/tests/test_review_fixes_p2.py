@@ -87,9 +87,9 @@ def test_reason_not_carried_when_message_changes(Agent, tmp_path, detailed_doc):
 def test_fix_clears_reason(tmp_path, detailed_doc):  # 세션을 직접 고치므로 워크플로 엔진으로
     Agent = CostAgent
     agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
-    next(f for f in s.approval.findings if f.code == "NO_FINANCING").reason = "예전 사유"  # 앞서 사유를 적었던 발견 사항
+    next(f for f in s.approval.findings if f.code == "ODD_MIX").reason = "예전 사유"  # 앞서 사유를 적었던 발견 사항
     vals = {f.name: "확인" for f in s.question.fields if f.name.startswith("reason:")}
-    vals["finding:NO_FINANCING"] = "fix"
+    vals["finding:ODD_MIX"] = "fix"
     s = agent.answer(s.id, Answer(question_id=s.question.id, values=vals))
     assert s.question.step == Step.ASSUMPTIONS
     for _ in range(8):
@@ -98,7 +98,7 @@ def test_fix_clears_reason(tmp_path, detailed_doc):  # 세션을 직접 고치�
         q = s.question
         s = agent.answer(s.id, Answer(question_id=q.id, values=assumptions(gpu_count=504)) if q.step == Step.ASSUMPTIONS
                          else suggested(q))
-    f = next(f for f in s.approval.findings if f.code == "NO_FINANCING")
+    f = next(f for f in s.approval.findings if f.code == "ODD_MIX")
     assert f.reason == "" and s.question.step == Step.REVIEW
 
 
@@ -126,35 +126,20 @@ def test_verdict_check_recomputes_findings(Agent, tmp_path, detailed_doc):
 
 
 def test_risk_check_reads_rendered_report(Agent, tmp_path, detailed_doc, monkeypatch):
-    from app.agent import report_html
     agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
-    real = report_html.build_report_html
-    monkeypatch.setattr(report_html, "build_report_html",
-                        lambda ss, **kw: real(ss, **kw).replace("금융비용(이자)이 원가에 반영되지", "금융비용 —"))
+    # 보고서(렌더링)는 리스크를 싣지 않았는데 조건은 있다 → 실제 HTML을 읽어 잡아내야 한다
+    monkeypatch.setattr(V, "_risk_conditions", lambda ss: [("x", "보고서에 없는 리스크 문구")])
+    monkeypatch.setattr(V, "risks", lambda ss: [])
     assert "리스크 누락 금지" in V.verify(s)[1]
 
 
-# (Minor → 반영) 손익분기 문구, BE가 금리를 무시한 경우, 그래프 오래된 검토 카드
+# (Minor → 반영) 손익분기 문구, 그래프 오래된 검토 카드
 def test_below_cost_message_is_not_loss_on_every_sale(Agent, tmp_path, detailed_doc):
     agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
     s.terms[1].price = float(s.simulation["hourlyCost"]) * 0.95  # 5년가를 원가 아래로
     agent._do_review(s)
     m = next(f for f in s.approval.findings if f.code == "PRICE_BELOW_COST").message
     assert "팔수록" not in m and "가정 가동률" in m and "손익분기" in m
-
-
-def test_be_ignored_interest_has_own_message(Agent, tmp_path, detailed_doc):
-    backend, _ = real_backend(interest_supported=False)
-    agent = Agent(BillService(RulesMapper(), TemplateStore(tmp_path)), backend)
-    s = agent.start(detailed_doc("bill_r1_kr_metered_krw.xlsx"), Goal(model_id="29", gpu_count=504))
-    for _ in range(12):
-        if s.question is None or s.question.step == Step.REVIEW:
-            break
-        q = s.question
-        s = agent.answer(s.id, Answer(question_id=q.id, values=assumptions(
-            gpu_count=504, interest_rate_type="ASSUMED", annual_interest_rate=5)) if q.step == Step.ASSUMPTIONS else suggested(q))
-    m = next(f for f in s.approval.findings if f.code == "NO_FINANCING").message
-    assert "원가 서버가 금리를 반영하지 않았어요" in m
 
 
 def test_graph_refuses_stale_review_card(tmp_path, detailed_doc):

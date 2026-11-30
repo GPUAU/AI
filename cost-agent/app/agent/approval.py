@@ -22,21 +22,19 @@ def _usd(item: dict, fx: float | None) -> float | None:
     return amount
 
 
-def breakdown(request: dict, response: dict, fx: float | None) -> tuple[list[BreakdownRow], bool, bool]:
-    """(묶음별 행, 합계 대조 통과, 금리 반영). 금리가 반영됐을 때만 '금융비용' 행이 생긴다."""
+def breakdown(request: dict, response: dict, fx: float | None) -> tuple[list[BreakdownRow], bool]:
+    """(묶음별 행, 합계 대조 통과). 금리(금융비용)는 원가에 넣지 않는다."""
     fx = fx or request.get("inputFxKrwPerUsd")
     a = request.get("assumptions", {})
     hours = float(response.get("billableGpuHoursPerYear") or 0) or 8760 * float(a.get("utilization", 0)) * int(a.get("gpuCount", 0))
     # 명세상 필수지만 없으면 시간당 원가 × 연간 GPU 시간으로 본다 (설계 §7)
     annual = float(response.get("annualCost") or 0) or float(response.get("hourlyCost") or 0) * hours
-    interest = bool(response.get("appliedAssumptions", {}).get("interestWasProvided")) and any(
-        i.get("itemType") == "FINANCING" and i.get("status") == "USER_INPUT" for i in request.get("items", []))
     sums: dict[str, float] = {g: 0.0 for g in GROUPS}
     types: dict[str, set[str]] = {g: set() for g in GROUPS}
     acq = 0.0
     ok = True
     for it in request.get("items", []):
-        if it.get("status") not in ("USER_INPUT", "PUBLIC_SOURCE") or it.get("itemType") == "FINANCING":
+        if it.get("status") not in ("USER_INPUT", "PUBLIC_SOURCE"):
             continue
         usd = _usd(it, fx)
         if usd is None:  # 원화 항목인데 환율이 없으면 나눌 수 없다
@@ -51,11 +49,8 @@ def breakdown(request: dict, response: dict, fx: float | None) -> tuple[list[Bre
                 types[g].add(it["itemType"])
     dep = acq / max(int(a.get("depreciationYears") or 1), 1)
     ops = sum(sums.values())
-    fin = max(0.0, annual - ops - dep) if interest else 0.0
     if not annual or not hours:
         ok = False
-    elif interest:
-        ok = ok and annual - ops - dep >= -annual * TOLERANCE
     else:
         ok = ok and abs(ops + dep - annual) <= annual * TOLERANCE
     hourly = float(response.get("hourlyCost") or 0)
@@ -64,16 +59,14 @@ def breakdown(request: dict, response: dict, fx: float | None) -> tuple[list[Bre
     parts = [(g, sorted(types[g]), v) for g, v in sums.items() if v > 0]
     if dep > 0:
         parts.append(("감가상각", ["ACQUISITION"], dep))
-    if fin > 0:
-        parts.append(("금융비용", ["FINANCING"], fin))
     total = sum(v for _, _, v in parts) or 1.0
     rows = [BreakdownRow(group=g, item_types=t, annual_usd=round(v, 6), hourly_usd=v / hours if hours else 0.0,
                          share=v / total) for g, t, v in parts]
-    return rows, ok, interest
+    return rows, ok
 
 
 # ---------------------------------------------------------------- 손익분기·업계 비교·민감도
-# 현대차증권 표 18 GPUaaS MW당 비용 구성 (금융비용 제외)
+# 현대차증권 표 18 GPUaaS MW당 비용 구성
 REF_SHARES = {"감가상각": 0.36, "공간": 0.34, "전력": 0.16, "운영": 0.14}
 
 
@@ -83,7 +76,7 @@ def breakeven(utilization: float, hourly_cost: float, prices: dict[str, float]) 
 
 
 def benchmark_shares(rows: list[BreakdownRow]) -> list[dict]:
-    """원가 구성비를 리포트 기준과 비교한다. 금융비용은 기준에 없어 빼고 다시 100%로 나눈다."""
+    """원가 구성비를 리포트 기준과 비교한다."""
     use = [r for r in rows if r.group in REF_SHARES]
     total = sum(r.annual_usd for r in use) or 1.0
     out = []
@@ -109,12 +102,6 @@ def sensitivity(base_input, items, simulate, grades: dict[str, str], has_krw: bo
     years = 6 if base_input.depreciation_years == 5 else 5
     cases.append(("depreciation_alt", f"감가상각 {base_input.depreciation_years}년 → {years}년", "depreciation_years",
                   {"depreciation_years": years}))
-    if base_input.interest_rate_type == "NOT_APPLIED":
-        cases.append(("interest_up", "금리 0% → 2% (가정)", "interest_rate_type",
-                      {"interest_rate_type": "ASSUMED", "annual_interest_rate": 0.02}))
-    else:
-        r = base_input.annual_interest_rate or 0
-        cases.append(("interest_up", f"금리 {r:.1%} → {r + 0.02:.1%}", "interest_rate_type", {"annual_interest_rate": r + 0.02}))
     if has_krw and base_input.fx_krw_per_usd:
         fx = base_input.fx_krw_per_usd
         cases += [("fx_down", "환율 −5%", "fx_krw_per_usd", {"fx_krw_per_usd": fx * 0.95}),
@@ -180,12 +167,6 @@ def findings(s, ap) -> list:
             f"{k} 기준 가동률이 {util * cost / prices[k]:.0%} 아래로 떨어지면 손실이에요 (가정 {util:.0%})", "TERMS")
     if m and m.count and m.min is not None and m.max is not None and (cand < m.min or cand > m.max):
         add("MARKET_OUT_KEPT", "조건부", f"제안가 ${cand:.2f}가 시장 범위 ${m.min:.2f}~${m.max:.2f} 밖이에요", "MARKET")
-    if not ap.interest_applied:
-        if (s.assumptions or {}).get("interest_rate_type", "NOT_APPLIED") != "NOT_APPLIED":
-            # 금리를 넣었는데 BE가 반영하지 않음 — 담당자가 고칠 수 없으므로 사유만 받는다
-            add("NO_FINANCING", "조건부", "금리를 입력했지만 원가 서버가 금리를 반영하지 않았어요 — 금융비용(이자)이 원가에 빠져 있어요", None)
-        else:
-            add("NO_FINANCING", "조건부", "금융비용(이자)이 원가에 반영되지 않았어요", "ASSUMPTIONS")
     top = [x for x in ap.sensitivity[:2] if x.get("grade") == "예시값"]
     if top:
         add("EXAMPLE_IN_TOP2", "조건부", f"결론을 크게 바꾸는 '{top[0]['label'] if 'label' in top[0] else top[0]['key']}'의 가정이 아직 예시값이에요",

@@ -39,7 +39,7 @@ NUM = '#,##0;-#,##0;"-"'
 ITEM_KO = {
     "ACQUISITION": "서버·GPU 취득비", "GPU": "GPU 임차", "MEMORY": "별도 메모리", "NETWORK_STORAGE": "네트워크·스토리지",
     "RACK_FACILITY": "랙·전원·냉각 설비", "RENT": "임차료·코로케이션", "OPERATIONS": "운영·유지보수",
-    "FINANCING": "조달 금리", "ELECTRICITY": "전기료", "OTHER": "기타",
+    "ELECTRICITY": "전기료", "OTHER": "기타",
 }
 ITEM_STATUS_KO = {"USER_INPUT": "반영", "PUBLIC_SOURCE": "공개 자료", "NOT_INCLUDED": "제외", "INCLUDED_IN_OTHER": "다른 요금에 포함"}
 PERIOD_KO = {"YEAR": "연간", "MONTH": "월", "ONE_TIME": "1회"}
@@ -403,7 +403,7 @@ def _composition(wb, s: AgentSession) -> None:
         _line(ws, total, 7)
         row = total + 1
         _put(ws, row, 1, f"원가 서버 GPU·시간당 원가 ${float((s.simulation or {}).get('hourlyCost') or 0):.4f}와 묶음 합계가 일치 (자동 검증 '분해 합계')."
-             + ("" if ap.interest_applied else " 금융비용(이자)은 원가에 들어 있지 않습니다."), font=_f(9, color=MUTED))
+             + " 금리(금융비용)는 원가에 넣지 않습니다.", font=_f(9, color=MUTED))
     else:
         _put(ws, row, 1, "분해 없음", font=_f(bold=True, color=RED))
         _put(ws, row, 2, "원가 항목 합계가 원가 서버 결과와 맞지 않아 묶음별 분해를 싣지 않았습니다 (재검토 사유)." if ap

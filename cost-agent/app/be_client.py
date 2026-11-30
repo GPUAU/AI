@@ -22,8 +22,6 @@ def build_request(items: list[CostItemDraft], inp: SimulationInput) -> dict:
     out: list[dict] = []
     has_acq = False
     for it in items:
-        if it.item_type == ItemType.FINANCING:
-            continue
         d: dict = {"itemType": it.item_type.value, "status": it.status.value}
         if it.status in (ItemStatus.USER_INPUT, ItemStatus.PUBLIC_SOURCE):
             amount = it.amount or 0
@@ -42,9 +40,6 @@ def build_request(items: list[CostItemDraft], inp: SimulationInput) -> dict:
         out.append({"itemType": ItemType.ACQUISITION.value, "status": ItemStatus.USER_INPUT.value,
                     "amount": inp.acquisition_amount, "currency": inp.acquisition_currency.value,
                     "period": Period.ONE_TIME.value})
-    interest = inp.interest_rate_type != "NOT_APPLIED"
-    if interest:  # 금융비용은 금액이 아니라 금리로 받는다 (BE가 취득비에 이자를 얹어 계산)
-        out.append({"itemType": ItemType.FINANCING.value, "status": ItemStatus.USER_INPUT.value})
     req: dict = {
         "modelId": inp.model_id,
         "items": out,
@@ -52,12 +47,9 @@ def build_request(items: list[CostItemDraft], inp: SimulationInput) -> dict:
             "gpuCount": inp.gpu_count,
             "depreciationYears": inp.depreciation_years,
             "utilization": inp.utilization,
-            "interestRateType": inp.interest_rate_type,
         },
         "pricing": {"method": inp.pricing_method, "targetRate": inp.target_rate},
     }
-    if interest:
-        req["assumptions"]["annualInterestRate"] = inp.annual_interest_rate
     if inp.fx_krw_per_usd:
         req["inputFxKrwPerUsd"] = inp.fx_krw_per_usd
     return req
@@ -94,11 +86,6 @@ class BackendClient:
     def latest_fx(self) -> dict | None:
         r = self.get("/api/v1/exchange-rates/latest")
         return r if r.get("status") == "AVAILABLE" and r.get("rate") else None
-
-    def latest_interest(self) -> dict | None:
-        """한국은행 ECOS 회사채(3년, AA-) 최신 공시 금리 (BE). 없으면 None."""
-        r = self.get("/api/v1/interest-rates/latest")
-        return r if r.get("status") == "AVAILABLE" and r.get("annualRatePercent") else None
 
     def simulate(self, request: dict) -> dict:
         try:

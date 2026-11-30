@@ -18,7 +18,6 @@ class ItemType(str, Enum):
     RACK_FACILITY = "RACK_FACILITY"  # 랙·상면·시설 사용료
     RENT = "RENT"  # 공간·층 임대료, 코로케이션
     OPERATIONS = "OPERATIONS"  # 운영·관리·기술지원·보안관제·유지보수
-    FINANCING = "FINANCING"  # 금융비용 (청구서 매핑 대상 아님)
     ELECTRICITY = "ELECTRICITY"  # 전력·전기료·동력비
     OTHER = "OTHER"
 
@@ -238,7 +237,5 @@ class SimulationInput(BaseModel):
     pricing_method: str = Field(default="COST_MARKUP", pattern="REVENUE_MARGIN|COST_MARKUP")
     target_rate: float = 0.3
     fx_krw_per_usd: float | None = Field(default=None, gt=0)
-    interest_rate_type: str = Field(default="NOT_APPLIED", pattern="NOT_APPLIED|ASSUMED|ACTUAL_LOAN")
-    annual_interest_rate: float | None = Field(default=None, ge=0)  # 0.05 = 연 5%
 
 BillDraft.model_rebuild()

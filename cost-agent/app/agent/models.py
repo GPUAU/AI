@@ -118,7 +118,7 @@ class TermPrice(BaseModel):
 class BreakdownRow(BaseModel):
     """원가 한 묶음의 연간·시간당 금액 (BE annualCost 기준으로 나눈 것)."""
 
-    group: str  # 공간 | 전력 | 운영 | 감가상각 | 금융비용
+    group: str  # 공간 | 전력 | 운영 | 감가상각
     item_types: list[str] = Field(default_factory=list)
     annual_usd: float
     hourly_usd: float
@@ -146,7 +146,6 @@ class Finding(BaseModel):
 class Approval(BaseModel):
     breakdown: list[BreakdownRow] = Field(default_factory=list)
     breakdown_ok: bool = False
-    interest_applied: bool = False
     breakeven: dict[str, float] = Field(default_factory=dict)  # candidate | 3y | 5y → 손익분기 가동률
     sensitivity: list[dict] = Field(default_factory=list)  # {key, label, price_delta, grade}
     benchmark: list[dict] = Field(default_factory=list)  # {group, share, ref_share, ratio}
