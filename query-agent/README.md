@@ -28,7 +28,7 @@ uv run pytest -q
 | `sql` | 실행한 SQL |
 | `result` | `columns`, `rows`(최대 100), `row_count`, `truncated` |
 | `token` | 답변 조각 `text` |
-| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(적용 기준), `row_count`, `truncated` |
+| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(적용 기준), `row_count`, `truncated`, `sources`(출처 `provider`·`source_type`·`url`·`collected_from`·`collected_to`·`offers`, 최대 20), `collected_at`(`min`·`max`, UTC), `sources_truncated`. 현재 가격표 뷰만 쓴 답에만 붙는다(이력·사라진 오퍼·0건·되묻기·거절이면 빈 목록과 null) |
 | `done` | `route`, `answer`(전체 답변. 되묻기·거절은 token 없이 여기만) |
 | `error` | `code`, `message`(사용자 문구) |
 

@@ -25,7 +25,8 @@ Application    ┌ query-agent Pod (컨테이너 1개) ────────�
 Orchestration  │ LangGraph 그래프: 라우터 → Text-to-SQL 노드 → 답변   │
                │      │ MCP (stdio)                                  │
 Tool           │ MCP 서버 (자식 프로세스, 같은 이미지)                │
-               │  validate_sql · run_query · search_templates        │
+               │  validate_sql · run_query · lookup_sources          │
+               │  search_templates                                    │
                │  save_template                                       │
                │  schema Resource · (보류) 전용 도구(BE API)          │
                └──────┬──────────────────────────────────────────────┘
@@ -161,6 +162,7 @@ MCP 구성 요소 (Resource / Tool / Prompt)
 | `schema://agent/views`, `schema://agent/view/{name}` | Resource | 조회성, 천천히 바뀜. Tool로 두면 "일단 Tool" 안티패턴 |
 | `validate_sql(sql)` | Tool (읽기 전용) | 규칙 검사 결과(통과/이유). DB에 가지 않는다 |
 | `run_query(sql)` | Tool (읽기 전용) | 결과가 시점마다 다르다. 안에서 한 번 더 검증 |
+| `lookup_sources(providers, models, countries, contracts)` | Tool (읽기 전용) | 답변 근거의 출처 링크·수집 시각 범위. 고정 SQL(현재 가격표 listed 오퍼)에 값만 바인딩. 조건이 없으면 조회 안 함 |
 | `search_templates(question, context)` | Tool (읽기 전용) | 값 가림·임베딩·벡터 검색을 서버 안에서. 결과에 임베딩 토큰·시간을 같이 돌려준다 |
 | `save_template(question, context, sql_template, example_sql)` | Tool (쓰기) | 실행된 SQL을 다시 검증한 뒤 pending 저장. `--readonly`에서는 노출하지 않음 |
 | 전용 도구(예: `market_price`, `cheapest_provider`) — 보류(Q1) | Tool (읽기 전용) | BE API 또는 검증된 SQL. BE에 있는 지표는 정의가 BE 한 곳에 있다 |
@@ -344,14 +346,14 @@ RDS 현황 (2026-11-29 확인)
 | 차원 | 결정 |
 | --- | --- |
 | Transport | SSE. FE는 `fetch` + `ReadableStream`으로 받는다(EventSource는 GET만 돼 질문 본문을 못 보냄) |
-| Content | `type`으로 구분: `start`(thread_id·stream_id), `step`(템플릿 검색·스키마·SQL 생성·검증·실행), `template`(맞은 템플릿), `sql`, `result`(표), `token`, `metadata`(경로·적용 기준·행 수·잘림. 기준 시각·출처는 예정), `done`, `error` |
+| Content | `type`으로 구분: `start`(thread_id·stream_id), `step`(템플릿 검색·스키마·SQL 생성·검증·실행), `template`(맞은 템플릿), `sql`, `result`(표), `token`, `metadata`(경로·적용 기준·행 수·잘림·출처·수집 시각), `done`, `error` |
 | Lifecycle | 첫 이벤트 `start`로 대화 ID를 먼저 준다(중간에 끊겨도 FE가 ID를 가짐). 긴 단계는 `step` 이벤트와 heartbeat(`: keepalive`). 끝은 `done`. 사용자가 떠나면 LLM 호출은 바로 취소, DB 쿼리는 `statement_timeout`에 맡긴다 |
 
 - 요청 검증 실패는 HTTP 400/422로, 스트림이 시작된 뒤의 실패는 `error` 이벤트로 보낸다.
 - nginx: 응답 헤더 `X-Accel-Buffering: no`, FE nginx `/query/` location에 `proxy_buffering off`, `proxy_http_version 1.1`, `proxy_set_header Connection ""`, `proxy_read_timeout` 상향(기본 60초). Ingress도 버퍼링·타임아웃 확인. FE 레포는 직접 고친다.
 - 그래프 내부의 `astream`은 단일 프로세스 안의 이벤트이고, 이를 SSE 이벤트로 바꾸는 것은 FastAPI가 맡는다.
 - 요청은 Pydantic(`Message`)으로 검증하고, 이벤트는 `type`이 있는 dict로 보낸다. 새 type이 추가돼도 FE가 깨지지 않게 모르는 type은 무시한다.
-- 구현: `query-agent/app/main.py`(`POST /v1/messages`), 이벤트 표는 `query-agent/README.md`. `metadata`는 지금 경로(route·템플릿/생성 path)·적용 기준(notes)·행 수·잘림만 준다. 기준 수집 시각·출처는 아직 없다.
+- 구현: `query-agent/app/main.py`(`POST /v1/messages`), 이벤트 표는 `query-agent/README.md`. `metadata`는 경로(route·템플릿/생성 path)·적용 기준(notes)·행 수·잘림과 출처(`sources`)·수집 시각 범위(`collected_at`)를 준다. 출처는 LLM이 아니라 코드가 붙인다(답변 뒤 `sources` 노드라 첫 토큰을 늦추지 않음): 결과에 사업자·모델·국가·계약 유형 열(별칭 포함)이 있으면 그 값, 없으면 라우터 조건으로 `lookup_sources`를 부른다. 현재 가격표(listed·fresh) 기준이라 `offer_latest`·`commitment_discount`만 쓴 답에만 붙이고, 이력·사라진 오퍼 질문과 0건 집계에는 붙이지 않는다. 시각은 UTC.
 - 로컬 측정: `start` 0.04초, 템플릿 미적중 질문의 첫 토큰 14초·완료 15초.
 - 배포: `query-agent/Dockerfile`, `query-agent/k8s/query-agent.yaml`, `.github/workflows/query-agent-deploy.yml`. 워커 1개, Pod 1개. 컨테이너 메모리는 앱과 MCP 자식 합쳐 약 210Mi.
 

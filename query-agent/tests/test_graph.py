@@ -82,8 +82,9 @@ async def test_happy_path(settings):
                   sql=[{"sql": GOOD_SQL, "notes": ["사업자별 최저가"]}], answer=["H100 최저가는 …"])
     (events,), state = await run(settings, llm, "H100 온디맨드 최저가")
     assert steps(events) == ["start_turn", "router", "template_search", "schema", "make_template", "make_sql",
-                             "validate", "execute", "answer", "save_template", "finish"]
+                             "validate", "execute", "answer", "sources", "save_template", "finish"]
     assert last(events, "result")["row_count"] > 0
+    assert last(events, "answer")["sources"] and state["provenance"] is None  # 출처는 답변 뒤에 붙고 상태엔 안 남는다
     assert last(events, "answer")["answer"] == "H100 최저가는 …" and last(events, "answer")["route"] == "sql"
     assert state["result"] is None  # 결과 원본은 대화 상태에 남기지 않는다
     assert [m["role"] for m in state["messages"]] == ["user", "assistant"]
@@ -167,3 +168,28 @@ async def test_db_down_is_not_retried(settings):
         graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
         events = [e async for e in ask(graph, "t1", "q")]
     assert last(events, "answer")["answer"] == DB_DOWN_ANSWER and steps(events).count("make_sql") == 1
+
+
+def test_source_filters_prefers_result_columns():
+    from app.graph import source_filters
+    result = {"columns": ["provider_name", "usd"], "rows": [["AWS", 1.0], ["Nebius", 2.0], [None, 3.0]]}
+    ctx = {"model": "H100", "provider": "Azure", "contract_type": "on_demand", "country": None}
+    assert source_filters(result, ctx) == {"providers": ["AWS", "Nebius"], "models": ["H100"], "contracts": ["on_demand"]}
+    assert source_filters({"columns": ["avg"], "rows": [[1.0]]}, None) == {}
+
+
+def test_has_data_skips_empty_aggregate():
+    from app.graph import has_data
+    assert not has_data({"rows": [[0, None]]}) and has_data({"rows": [["AWS", 3.2]]})
+    from app.graph import source_filters
+    assert source_filters({"columns": ["provider", "contract"], "rows": [["AWS", "spot"]]}, None) == \
+        {"providers": ["AWS"], "contracts": ["spot"]}  # 별칭 열도
+
+
+async def test_no_sources_for_history_views(settings):
+    """출처 조회는 현재 가격표 기준이라 이력 뷰를 쓴 답에는 붙이지 않는다."""
+    sql = "SELECT provider_name, effective_usd_gpu_hour FROM price_history WHERE contract_type = 'on_demand' LIMIT 3"
+    llm = FakeLLM(router=[route(model="H100")], schema=[{"views": ["price_history"]}],
+                  template=[{"template_sql": sql}], sql=[{"sql": sql, "notes": []}], answer=["이력"])
+    (events,), _ = await run(settings, llm, "H100 가격 이력")
+    assert last(events, "result")["row_count"] > 0 and last(events, "answer")["sources"] == []

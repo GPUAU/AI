@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from psycopg import AsyncConnection, errors
@@ -78,6 +78,46 @@ async def run_query(pool: AsyncConnectionPool, sql: str, max_rows: int = 100) ->
         "elapsed_ms": round((time.monotonic() - started) * 1000),
         "sql": verdict.sql,
     }
+
+
+SOURCES_SQL = """
+SELECT provider_name, source_type, source_url, min(collected_at), max(collected_at), count(*),
+       min(min(collected_at)) OVER (), max(max(collected_at)) OVER (), count(*) OVER ()
+FROM agent.offer_latest
+WHERE listing_status = 'listed' AND is_fresh
+  AND (%(providers)s::text[] IS NULL OR provider_name = ANY(%(providers)s))
+  AND (%(models)s::text[] IS NULL OR model_name = ANY(%(models)s))
+  AND (%(countries)s::text[] IS NULL OR country_code = ANY(%(countries)s))
+  AND (%(contracts)s::text[] IS NULL OR contract_type = ANY(%(contracts)s))
+GROUP BY provider_name, source_type, source_url
+ORDER BY provider_name, source_url
+LIMIT %(limit)s
+"""
+SOURCE_FILTERS = ("providers", "models", "countries", "contracts")
+
+
+async def lookup_sources(pool: AsyncConnectionPool, filters: dict, limit: int = 20) -> dict:
+    """답변 근거의 출처·수집 시각(UTC). LLM SQL이 아니라 고정 SQL에 값만 넣는다(현재 가격표의 listed·fresh 오퍼).
+    조건이 하나도 없으면 범위가 너무 넓어 조회하지 않는다."""
+    params = {k: ([str(v) for v in filters[k]][:50] or None) if filters.get(k) else None for k in SOURCE_FILTERS}
+    if not any(params.values()):
+        return {"ok": True, "sources": [], "collected_at": None, "truncated": False}
+    try:
+        async with pool.connection() as conn, conn.cursor() as cur:
+            await cur.execute(SOURCES_SQL, params | {"limit": limit + 1})
+            rows = await cur.fetchall()
+    except (errors.Error, PoolTimeout) as e:
+        return _error("unavailable", str(e)[:200])
+    sources = [{"provider": p, "source_type": t, "url": u, "collected_from": utc(lo), "collected_to": utc(hi),
+                "offers": n} for p, t, u, lo, hi, n, *_ in rows[:limit]]
+    first = rows[0] if rows else None  # 전체 범위·그룹 수는 상한과 무관하게 SQL 창 함수로
+    return {"ok": True, "sources": sources,
+            "collected_at": {"min": utc(first[6]), "max": utc(first[7])} if first and first[6] else None,
+            "truncated": bool(first) and first[8] > limit}
+
+
+def utc(value: datetime | None) -> str | None:
+    return value.astimezone(timezone.utc).isoformat() if value else None
 
 
 def _error(kind: str, message: str) -> dict:
