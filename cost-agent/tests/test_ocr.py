@@ -68,3 +68,21 @@ def test_dark_scan_reads_better_with_preprocess(pdf_samples, tmp_path):
     text = " ".join(w.text for w in eng.words(img))
     assert "상면료" in text.replace(" ", "") and "105,000,000" in text
     assert pre[0] > raw[0] and pre[1] <= raw[1]  # 맞힌 금액은 늘고 틀린 금액은 늘지 않음
+
+
+def test_missing_korean_model_disables_ocr_instead_of_failing_later(tmp_path, monkeypatch):
+    """모델이 이미지에 없으면 첫 OCR에서 내려받다 PermissionError → '파일을 읽지 못했어요'로 보였다.
+    이제 엔진을 만들지 않아 스캔 PDF는 'OCR 필요' 안내로 거절된다."""
+    from app import ocr
+    monkeypatch.setattr(ocr, "model_dir", lambda: tmp_path)
+    assert ocr.model_ready() is False
+    assert ocr.engine_from_settings("rapidocr") is None
+    (tmp_path / ocr.KOREAN_REC_MODEL).write_bytes(b"x")
+    assert ocr.model_ready() is True
+
+
+def test_dockerfile_bakes_ocr_model_before_dropping_root():
+    from pathlib import Path
+    lines = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    warm = next(i for i, x in enumerate(lines) if x.strip() == "RUN python -m app.ocr")
+    assert warm < next(i for i, x in enumerate(lines) if x.startswith("USER "))
