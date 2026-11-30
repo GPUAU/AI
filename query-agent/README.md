@@ -1,0 +1,71 @@
+# query-agent
+
+GPU 가격 질문을 SQL로 바꿔 답하는 챗봇. 설계는 [docs/query-agent-architecture.md](../docs/query-agent-architecture.md), 평가는 [docs/query-agent-evaluation.md](../docs/query-agent-evaluation.md).
+
+## 실행
+
+```bash
+cp .env.example .env    # OPENAI_API_KEY, OPENAI_MODEL, EMBEDDING_MODEL, QUERY_DATABASE_URL
+uv sync --extra dev
+uv run python -m app.template_admin init          # 템플릿 테이블(처음 한 번)
+uv run uvicorn app.main:create_app --factory --port 8000
+uv run python -m app.cli "미국 H100 온디맨드 최저가" "B200은?"   # 서버 없이 대화
+uv run --extra dev python -m app.evaluate         # 평가
+uv run pytest -q
+```
+
+셸에 `OPENAI_API_KEY`가 이미 있으면 `.env`보다 우선한다(배포 Secret 우선). 로컬에서 `.env` 키를 쓰려면 `env -u OPENAI_API_KEY`를 붙인다.
+
+## API
+
+`POST /v1/messages` `{"message": "질문", "thread_id": "이전 start의 thread_id(선택)"}` → `text/event-stream`
+
+| type | 내용 |
+| --- | --- |
+| `start` | `thread_id`(다음 질문에 보냄), `stream_id`, `new_thread`, `expired`(보낸 대화가 만료돼 새로 시작) |
+| `step` | `node`, `label`(질문 이해 → 템플릿 찾기 → 뷰 고르기 → SQL 만들기 → SQL 검사 → 조회 → 답변 쓰기) |
+| `template` | 맞은 템플릿 `id`, `similarity` |
+| `sql` | 실행한 SQL |
+| `result` | `columns`, `rows`(최대 100), `row_count`, `truncated` |
+| `token` | 답변 조각 `text` |
+| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(적용 기준), `row_count`, `truncated` |
+| `done` | `route`, `answer`(전체 답변. 되묻기·거절은 token 없이 여기만) |
+| `error` | `code`, `message`(사용자 문구) |
+
+- 모르는 type은 무시한다. 15초마다 `: keepalive` 주석이 온다.
+- 요청 검증 실패는 HTTP 422 `{isSuccess, code, message}`(BE와 같은 모양).
+- 대화는 서버 메모리에 30분. 재시작·만료되면 `start.expired = true`로 새 대화가 된다.
+- 민감 입력(원가·마진 등)은 대화를 만들지 않고 바로 `done`(route `blocked`). 이때 `start.thread_id`는 보낸 대화가 살아 있을 때만 그 값, 아니면 `null`.
+- `GET /health`: MCP 자식 프로세스까지 확인. 죽으면 503(k8s가 Pod를 다시 띄움).
+- FE nginx `/query/` → 이 서비스: `proxy_buffering off`, `proxy_http_version 1.1`, `proxy_set_header Connection ""`, `proxy_read_timeout` 120초 이상.
+
+## 배포
+
+`main`에 `query-agent/` 또는 스키마 설명서가 바뀌어 올라가면 `.github/workflows/query-agent-deploy.yml`이 이미지(`teams/u1-3/app:query-agent-<sha>`)를 만들어 EKS `u1-3`에 적용한다.
+
+처음 한 번:
+
+1. Secret: `rds-credentials`(DB)·`cost-agent-openai`(LLM·임베딩)는 있는 것을 쓴다. `query-agent-langsmith`(선택, 없으면 추적만 꺼짐)는 배포 전에 개인 kubeconfig로 만든다(배포 뒤에 만들면 `kubectl -n u1-3 rollout restart deployment/query-agent`):
+   ```bash
+   read -rs LANGSMITH_API_KEY   # 키를 붙여 넣는다(화면·셸 기록에 남지 않음)
+   KUBECONFIG=~/.kube/u1-3.yaml kubectl -n u1-3 create secret generic query-agent-langsmith \
+     --from-literal=LANGSMITH_API_KEY="$LANGSMITH_API_KEY"
+   unset LANGSMITH_API_KEY      # 남아 있으면 로컬 실행 때 .env를 가린다
+   ```
+2. 배포한다. `/health`는 MCP 자식만 보므로 뷰가 없어도 Pod는 뜬다(FE를 붙이기 전에 3·4를 마친다).
+3. RDS에 agent 뷰를 만든다(사설 RDS라 Pod 안에서). 한 트랜잭션으로 지우고 다시 만들어 적용 중에도 뷰가 비지 않는다.
+   `kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin views`
+   뷰 정의(`collector/src/gpu_collector/sql/agent_views.sql`)를 바꿨을 때도 배포 뒤 같은 명령을 다시 친다.
+4. 템플릿 테이블: `kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin init`. 없어도 템플릿 없이 답한다.
+
+로컬 이미지 확인:
+
+```bash
+docker buildx build --load --build-context schema=collector/src/gpu_collector/sql -t query-agent:dev query-agent   # 저장소 루트에서
+docker run --rm -p 8000:8000 -e OPENAI_API_KEY -e OPENAI_MODEL -e EMBEDDING_MODEL \
+  -e QUERY_DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5435/gpu_erd query-agent:dev
+```
+
+되돌리기: 앱은 `kubectl -n u1-3 rollout undo deployment/query-agent`. DB는 새로 만든 스키마만 지우면 된다(`DROP SCHEMA agent, agent_internal, query_agent CASCADE`, public·airflow는 그대로).
+
+개발 도구(MCP Inspector·Claude Code)는 `kubectl exec -i -n u1-3 deploy/query-agent -- python -m app.mcp_server --readonly`로 붙는다. 템플릿 승인도 같은 방식(`python -m app.template_admin list|approve`).
