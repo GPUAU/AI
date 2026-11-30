@@ -68,24 +68,31 @@ spec:
             # MVP: 확정 템플릿은 Pod 재시작 시 사라진다. 유지하려면 PVC 또는 DB로 옮긴다.
             - name: templates
               mountPath: /data/templates
+          # 스캔 PDF OCR(로컬 측정, CPU 0.5 제한): 청구서 1개 최대 611Mi·183초, 부서 문서 8개 853Mi·543초.
+          # 512Mi에서는 스캔 청구서 1개로 OOMKilled(137)가 재현됐다 → 메모리 1.5Gi, CPU 2코어.
+          # 이 설정으로 다시 잼: 청구서 1개 23초·513Mi, 부서 문서 8개 70초·741Mi, 스캔 20개 203초·771Mi (재시작 0, /health 최대 0.63초).
           resources:
             requests:
-              cpu: 100m
-              memory: 256Mi
-            limits:
               cpu: 500m
-              memory: 512Mi
+              memory: 768Mi
+            limits:
+              cpu: "2"
+              memory: 1536Mi
           readinessProbe:
             httpGet:
               path: /health
               port: 8000
             periodSeconds: 10
+            timeoutSeconds: 5
+          # OCR로 CPU가 바쁠 때 /health가 1초(기본 timeout)를 넘겨 재시작되던 것을 막는다: 5초 × 6회 = 2분까지 기다린다.
           livenessProbe:
             httpGet:
               path: /health
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
       volumes:
         - name: templates
           emptyDir: {}
