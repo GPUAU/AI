@@ -71,8 +71,6 @@ FIELDS: list[FieldSpecDef] = [
     FieldSpecDef("pricing_method", "마진 방식", "assumption", owner="사업기획팀"),
     FieldSpecDef("target_rate", "목표 마진", "assumption", owner="사업기획팀"),
     FieldSpecDef("fx_krw_per_usd", "환율 (원/달러)", "assumption", owner="자금팀"),
-    FieldSpecDef("interest_rate_type", "금리 종류", "assumption", owner="자금팀"),
-    FieldSpecDef("annual_interest_rate", "연 금리", "assumption", owner="자금팀"),
     FieldSpecDef("discount_3", "3년 약정 할인", "assumption", owner="사업기획팀"),
     FieldSpecDef("discount_5", "5년 약정 할인", "assumption", owner="사업기획팀"),
     # 사업기획팀 검산 결과 (원가 계산에는 쓰지 않고 대조만)

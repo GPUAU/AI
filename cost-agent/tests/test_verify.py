@@ -41,9 +41,9 @@ def test_tampered_term_price_fails(tmp_path, detailed_doc):
 
 
 def test_missing_risk_fails(tmp_path, detailed_doc, monkeypatch):
-    _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
+    _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"), acquisition_amount=None)
     real = V.risks
-    monkeypatch.setattr(V, "risks", lambda ss: [r for r in real(ss) if "금융비용" not in r])
+    monkeypatch.setattr(V, "risks", lambda ss: [r for r in real(ss) if "예시값" not in r])
     assert "리스크 누락 금지" in V.verify(s)[1]
 
 
@@ -61,7 +61,7 @@ def test_cost_markup_formula_verified(tmp_path, detailed_doc):  # Review Focus 2
 
 
 def test_report_not_ready_when_verify_fails(tmp_path, detailed_doc, monkeypatch):
-    agent, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
+    agent, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"), acquisition_amount=None)
     monkeypatch.setattr(V, "risks", lambda ss: [])
     s.report_ready = False
     agent._do_report(s)
@@ -72,7 +72,7 @@ def test_report_not_ready_when_verify_fails(tmp_path, detailed_doc, monkeypatch)
 def test_risks_list_expected_items(tmp_path, detailed_doc):
     _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"), acquisition_amount=None)
     text = " ".join(V.risks(s))
-    assert "금융비용" in text and "예시값" in text
+    assert "예시값" in text and "금융비용" not in text  # 금리는 원가에 넣지 않으므로 리스크도 아니다
 
 
 def test_disclosed_breakdown_mismatch_does_not_block(tmp_path, doc):

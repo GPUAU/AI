@@ -34,24 +34,19 @@ def run(tmp_path, d, gpus, terms=None, backend=None, **assume):
 
 @pytest.mark.parametrize("name", list(BUILDERS))
 def test_default_discounts_put_5y_below_cost(tmp_path, detailed_doc, name):
-    # 기본 할인율 5년 25% > 목표 마진 20% → 5년가가 원가보다 낮다 (재검토), 3년가 손익분기 여유 부족, 금리 미반영
+    # 기본 할인율 5년 25% > 목표 마진 20% → 5년가가 원가보다 낮다 (재검토), 3년가 손익분기 여유 부족
     s = run(tmp_path, detailed_doc(name), GPUS[name[:7]])
     assert s.step == Step.DONE and s.report_ready and s.checks_failed == []
     assert s.approval.verdict == "재검토"
-    assert [f.code for f in s.approval.findings] == ["PRICE_BELOW_COST", "THIN_BREAKEVEN", "NO_FINANCING"]
+    assert [f.code for f in s.approval.findings] == ["PRICE_BELOW_COST", "THIN_BREAKEVEN"]
     mix = {b["group"]: b["share"] for b in s.approval.benchmark}
     assert all(0.5 <= b["ratio"] <= 2 for b in s.approval.benchmark), mix  # 업계 구성비와 비슷 (ODD_MIX 없음)
 
 
-def test_small_discounts_with_interest_is_approval(tmp_path, detailed_doc):
-    s = run(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"), 504, terms=(3, 5),
-            interest_rate_type="ASSUMED", annual_interest_rate=5)
-    assert s.approval.interest_applied and s.approval.verdict == "승인 권고", [f.code for f in s.approval.findings]
-
-
-def test_small_discounts_without_interest_is_conditional(tmp_path, detailed_doc):
+def test_small_discounts_is_approval(tmp_path, detailed_doc):
+    # 금리는 원가에 넣지 않으므로 '금리 미반영'으로 조건부가 되지 않는다
     s = run(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"), 504, terms=(3, 5))
-    assert s.approval.verdict == "조건부" and [f.code for f in s.approval.findings] == ["NO_FINANCING"]
+    assert s.approval.verdict == "승인 권고", [f.code for f in s.approval.findings]
 
 
 def test_excluded_missing_cost_is_review(tmp_path, doc):

@@ -28,12 +28,11 @@ KST = timezone(timedelta(hours=9))
 YEAR_HOURS = 8760
 ITEM_KO = {"RACK_FACILITY": "랙·전원·냉각 설비", "ELECTRICITY": "전기료", "NETWORK_STORAGE": "네트워크·스토리지",
            "OPERATIONS": "운영·유지보수", "RENT": "임차료·코로케이션", "GPU": "GPU 임차", "MEMORY": "별도 메모리",
-           "OTHER": "기타", "ACQUISITION": "서버·GPU 취득비", "FINANCING": "조달 금리"}
+           "OTHER": "기타", "ACQUISITION": "서버·GPU 취득비"}
 METHOD_KO = {"REVENUE_MARGIN": "매출 기준 이익률", "COST_MARKUP": "원가 가산율", "MARKUP": "원가 가산율"}
 DECISION_KO = {"apply": "제안대로 고침", "proceed": "그대로 진행", "ack": "참고 확인", "fix": "돌아가서 고침"}
 # 조건부·재검토 사유 → 승인 전에 할 일
 CONDITION = {
-    "NO_FINANCING": "조달 금리를 확정해 원가에 반영한 뒤 이익률을 다시 확인합니다",
     "THIN_BREAKEVEN": "가동률 모니터링 조건을 붙이거나 할인율을 낮춰 손익분기 여유를 확보합니다",
     "MARKET_OUT_KEPT": "시장 범위 밖으로 제안하는 이유(전략적 진입 등)를 영업 계획에 적습니다",
     "ODD_MIX": "업계 기준과 크게 다른 비용 묶음이 빠짐없이 들어갔는지 담당 부서와 확인합니다",
@@ -150,7 +149,7 @@ def _market_svg(m, cost: float, cand: float) -> str:
         f'<text x="{x(cand):.1f}" y="22" class="lbl me-t" text-anchor="middle">제안가 {_usd(cand)}</text></svg>'])
 
 
-MIX_COLOR = {"감가상각": "#2B3036", "운영": "#6B7280", "전력": "#A3A9B2", "공간": "#D3D7DD", "금융비용": "#EA002C"}
+MIX_COLOR = {"감가상각": "#2B3036", "운영": "#6B7280", "전력": "#A3A9B2", "공간": "#D3D7DD"}
 
 
 def _mix_svg(ap) -> str:
@@ -163,7 +162,7 @@ def _mix_svg(ap) -> str:
             w = (W - x_from) * s
             out.append(f'<rect x="{x0:.1f}" y="{y}" width="{max(w, 0):.1f}" height="18" style="fill:{MIX_COLOR.get(g, "#999")}"/>')
             if w > 44:
-                fill = "#fff" if g in ("감가상각", "운영", "금융비용") else "#1A1D21"
+                fill = "#fff" if g in ("감가상각", "운영") else "#1A1D21"
                 out.append(f'<text x="{x0 + 6:.1f}" y="{y + 13}" class="lbl" style="fill:{fill}">{e(g)} {s * 100:.0f}%</text>')
             x0 += w
         return out
@@ -317,7 +316,6 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
     acq = _f(aa.get("acquisitionCostUsd")) or (_f(a.get("acquisition_amount")) / (fx if a.get("acquisition_currency") == "KRW" and fx else 1))
     capital = _f(aa.get("annualCapitalRecoveryUsd")) or (annual - operating)
     crf = _f(aa.get("capitalRecoveryFactor")) or (capital / acq if acq else 0.0)
-    rate = _f(aa.get("annualInterestRateUsed"))
     krw_total = sum(x[2] for x in rows_cost if x[2] is not None)
 
     H: list[str] = [f'<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>GPU 요금 제안 검토 보고서 — {e(model)} {gpus}장</title>'
@@ -342,8 +340,6 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
             basis.append(f"제안가는 시장 공개가 최고 {_usd(m.max)}보다 {_pct(cand / m.max - 1)} 높아 수주 경쟁력을 확인해야 합니다.")
         else:
             basis.append(f"제안가는 시장 공개가 범위({_usd(m.min)}~{_usd(m.max or m.min)}) 안입니다. {position_sentence(m.position)}.")
-    if not (ap and ap.interest_applied):
-        basis.append("금융비용(이자)은 원가에 포함되지 않아 실제 이익률은 이보다 낮을 수 있습니다.")
     vtag = {"재검토": "t-rev", "조건부": "t-cond", "승인 권고": "t-ok"}.get(verdict, "")
 
     H.append('<section class="page">' + runhead)
@@ -394,7 +390,7 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
         H.append('<h2>원가는 이렇게 계산했습니다 <small>원가 서버(BE) 공식 · 이 보고서의 숫자를 그대로 넣음</small></h2>')
     else:
         H.append('<h2 class="first">원가는 이렇게 계산했습니다 <small>원가 서버(BE) 공식 · 이 보고서의 숫자를 그대로 넣음</small></h2>')
-    cap_rule = "취득비 ÷ 감가상각 연수" if not rate else "취득비 × 자본회수계수(금리·연수로 계산)"
+    cap_rule = "취득비 ÷ 감가상각 연수 · 금리(금융비용)는 원가에 넣지 않습니다"
     price_rule = "원가 ÷ (1 − 목표 이익률)" if a.get("pricing_method") != "COST_MARKUP" else "원가 × (1 + 가산율)"
     H.append(f'''<div class="formula keep"><div class="eq">
 <span>GPU·시간당 원가</span><span>= 연간 원가 ÷ 연간 유료 GPU 시간</span>
@@ -408,7 +404,7 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
         steps.append(("연간 운영비 (달러)", f"{_krw(krw_total)} ÷ 환율 {fx:,.1f}원" + (" (+ 달러 항목)" if any(x[2] is None for x in rows_cost) else ""), _usd(operating, 0)))
     else:
         steps.append(("연간 운영비 (달러)", "청구서 원가 항목 합계", _usd(operating, 0)))
-    crf_txt = f"회수계수 {crf:.4f}" + (f" (= 1 ÷ {years}년, 금리 0%)" if years and not rate else f" (금리 {_pct(rate, 2)}, {years}년)" if years else "")
+    crf_txt = f"회수계수 {crf:.4f}" + (f" (= 1 ÷ {years}년)" if years else "")
     steps += [("연간 자본회수액", f"취득비 {_usd(acq, 0)} × {crf_txt}", _usd(capital, 0)),
               ("연간 원가", f"{_usd(operating, 0)} + {_usd(capital, 0)}", _usd(annual, 0)),
               ("연간 유료 GPU 시간", f"{gpus}장 × 8,760시간 × 가동률 {_pct(util)}", f"{hours:,.0f}시간"),
@@ -466,8 +462,7 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
             ("acquisition_amount", "서버·GPU 취득비", _krw(_f(a.get("acquisition_amount"))) if acq_cur == "KRW" else _usd(_f(a.get("acquisition_amount")), 0)),
             ("depreciation_years", "감가상각 연수", f"{years}년" if years else "—"), ("utilization", "유료 가동률", _pct(util)),
             ("target_rate", "목표 이익률", _pct(margin)), ("fx_krw_per_usd", "환율", f"{fx:,.1f}원/달러" if fx else "—"),
-            ("inhouse_annual", "사내 인건비·판관비", _krw(inhouse)),
-            ("interest_rate_type", "조달 금리", _pct(rate, 2) if rate else "미반영")]
+            ("inhouse_annual", "사내 인건비·판관비", _krw(inhouse))]
     for key, label, val in spec:
         g = grade.get(key, "")
         H.append(f'<tr><td>{label}</td><td class="n"><b>{val}</b></td><td><span class="badge {"b-cond" if g == "예시값" else "b-g"}">{e(g or "—")}</span></td>'

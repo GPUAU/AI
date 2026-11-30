@@ -12,52 +12,31 @@ SPEC_REQ = {
         {"itemType": "ACQUISITION", "status": "USER_INPUT", "amount": 400000.0, "currency": "USD", "period": "ONE_TIME"},
         {"itemType": "OPERATIONS", "status": "USER_INPUT", "amount": 34000.0, "currency": "USD", "period": "YEAR"},
     ],
-    "assumptions": {"gpuCount": 8, "depreciationYears": 5, "utilization": 0.7, "interestRateType": "NOT_APPLIED"},
+    "assumptions": {"gpuCount": 8, "depreciationYears": 5, "utilization": 0.7},
     "pricing": {"method": "REVENUE_MARGIN", "targetRate": 0.2},
 }
 SPEC_RES = {"hourlyCost": "2.323874755382", "candidatePrice": "2.904843444227", "annualCost": "114000.000000",
-            "billableGpuHoursPerYear": "49056.000000",
-            "appliedAssumptions": {"interestWasProvided": False, "annualInterestRateUsed": "0"}}
-
-
-def with_interest(annual_cost, provided):
-    req = copy.deepcopy(SPEC_REQ)
-    req["items"].append({"itemType": "FINANCING", "status": "USER_INPUT"})
-    req["assumptions"].update(interestRateType="ASSUMED", annualInterestRate=0.05)
-    res = dict(SPEC_RES, annualCost=str(annual_cost), hourlyCost=str(annual_cost / 49056),
-               appliedAssumptions={"interestWasProvided": provided})
-    return req, res
+            "billableGpuHoursPerYear": "49056.000000"}
 
 
 def test_breakdown_matches_spec_example():
-    rows, ok, interest = breakdown(SPEC_REQ, SPEC_RES, fx=None)
-    assert ok and not interest
+    rows, ok = breakdown(SPEC_REQ, SPEC_RES, fx=None)
+    assert ok and "금융비용" not in {r.group for r in rows}
     assert {r.group: round(r.annual_usd) for r in rows} == {"운영": 34000, "감가상각": 80000}
     assert sum(r.hourly_usd for r in rows) == pytest.approx(2.323874755382, rel=1e-6)
     assert sum(r.share for r in rows) == pytest.approx(1.0)
 
 
 def test_breakdown_mismatch_flags_not_ok():
-    rows, ok, _ = breakdown(SPEC_REQ, dict(SPEC_RES, annualCost="120000", hourlyCost=str(120000 / 49056)), fx=None)
+    rows, ok = breakdown(SPEC_REQ, dict(SPEC_RES, annualCost="120000", hourlyCost=str(120000 / 49056)), fx=None)
     assert not ok
-
-
-def test_interest_applied_goes_to_financing():
-    rows, ok, interest = breakdown(*with_interest(125000, True), fx=None)
-    assert ok and interest
-    assert {r.group: round(r.annual_usd) for r in rows}["금융비용"] == 11000
-
-
-def test_interest_not_applied_by_be_is_reported():  # Review Focus 1
-    rows, ok, interest = breakdown(*with_interest(114000, False), fx=None)
-    assert ok and not interest and "금융비용" not in {r.group for r in rows}
 
 
 def test_krw_items_converted_with_fx():
     req = copy.deepcopy(SPEC_REQ)
     req["items"][1] = {"itemType": "ELECTRICITY", "status": "USER_INPUT", "amount": 34000 * 1400.0,
                        "currency": "KRW", "period": "YEAR"}
-    rows, ok, _ = breakdown(req, SPEC_RES, fx=1400)
+    rows, ok = breakdown(req, SPEC_RES, fx=1400)
     assert ok and {r.group: round(r.annual_usd) for r in rows}["전력"] == 34000
 
 
@@ -80,11 +59,11 @@ def test_breakeven_formula():
     assert b["bad"] == 9.99
 
 
-def test_benchmark_ratio_excludes_financing():
+def test_benchmark_ratio_matches_reference():
     rows = [BreakdownRow(group=g, annual_usd=v, hourly_usd=0, share=0) for g, v in
-            [("감가상각", 36), ("공간", 34), ("전력", 16), ("운영", 14), ("금융비용", 50)]]
+            [("감가상각", 36), ("공간", 34), ("전력", 16), ("운영", 14)]]
     out = {x["group"]: x for x in benchmark_shares(rows)}
-    assert "금융비용" not in out and all(x["ratio"] == pytest.approx(1.0) for x in out.values())
+    assert all(x["ratio"] == pytest.approx(1.0) for x in out.values())
 
 
 BASE = SimulationInput(model_id="29", gpu_count=8, acquisition_amount=400000, depreciation_years=5,
@@ -98,7 +77,7 @@ def fake_sim(calls):
         calls.append(req)
         a = req["assumptions"]
         acq = next((i["amount"] for i in req["items"] if i["itemType"] == "ACQUISITION"), 0)
-        annual = 34000 + acq / a["depreciationYears"] + acq * (a.get("annualInterestRate") or 0)
+        annual = 34000 + acq / a["depreciationYears"]
         cost = annual / (8760 * a["utilization"] * a["gpuCount"])
         return {"candidatePrice": str(cost / 0.8), "hourlyCost": str(cost)}
     return simulate
@@ -109,7 +88,7 @@ def test_sensitivity_sorted_and_isolated():
     base_req = build_request(ITEMS, BASE)
     base_price = float(fake_sim([])(base_req)["candidatePrice"])
     res = sensitivity(BASE, ITEMS, fake_sim(calls), {"utilization": "리포트 가정"}, has_krw=False, base_price=base_price)
-    assert len(calls) == 6 and res[0]["key"] == "utilization_down" and res[0]["grade"] == "리포트 가정"
+    assert len(calls) == 5 and res[0]["key"] == "utilization_down" and res[0]["grade"] == "리포트 가정"
     assert abs(res[0]["price_delta"]) >= abs(res[-1]["price_delta"])
     assert BASE.utilization == 0.7 and build_request(ITEMS, BASE) == base_req  # 원래 입력은 그대로
 
@@ -140,7 +119,7 @@ def session(cost=2.0, price=2.5, terms=(), market=(6, 2.0, 2.9, 4.0), util=0.7, 
 def clean_approval(**kw):
     rows = [BreakdownRow(group=g, annual_usd=v, hourly_usd=0, share=0) for g, v in
             [("감가상각", 36), ("공간", 34), ("전력", 16), ("운영", 14)]]
-    ap = Approval(breakdown=rows, breakdown_ok=True, interest_applied=True,
+    ap = Approval(breakdown=rows, breakdown_ok=True,
                   sensitivity=[{"key": "utilization_down", "grade": "리포트 가정", "price_delta": 0.4}],
                   benchmark=benchmark_shares(rows))
     return ap.model_copy(update=kw)
@@ -178,7 +157,6 @@ def test_review_reason_does_not_upgrade_verdict():
     ({}, {"cost": 3.0, "price": 3.75}, "COST_ABOVE_MARKET", "재검토"),
     ({}, {"price": 2.2}, "THIN_BREAKEVEN", "조건부"),
     ({}, {"price": 4.5, "cost": 2.0}, "MARKET_OUT_KEPT", "조건부"),
-    ({"interest_applied": False}, {}, "NO_FINANCING", "조건부"),
     ({"sensitivity": [{"key": "acquisition_up", "grade": "예시값", "price_delta": 1}]}, {}, "EXAMPLE_IN_TOP2", "조건부"),
     ({}, {"market": (2, 2.0, 2.9, 4.0)}, "THIN_MARKET", "조건부"),
 ])
