@@ -407,6 +407,7 @@ RDS 현황 (2026-11-29 확인)
 
 - 나중에 운영 요청: 읽기 전용 역할
 - 이슈 #26: 확정(2026-11-30). 첫 배포 뒤 RDS에 적용(`template_admin views`). 데이터가 쌓이면 `price_history`·`agent_internal.offer_listing` 인덱스 검토
+- 템플릿 승인 운영 검토: `pending`이 쌓이면 Slack 알림, 평가를 통과한 것만 자동 승인(`approve-from-eval`을 운영 DB에 쓰는 방법). 지금은 사람이 `template_admin`으로 본다
 - 평가에 BE 대조 검사 추가: BE API로도 답할 수 있는 문항은 BE 응답과 챗봇 답을 비교한다(어긋나면 전용 도구 재검토, Q1)
 - BE 요청: `/api/v1/market/summaries`에 국가 단위 비교(`comparisonType=SAME_COUNTRY`) 추가, Oracle(국가 없음) 처리
 - FE 수정(직접): `/query/` 프록시, `proxy_buffering off`, SSE 수신 화면

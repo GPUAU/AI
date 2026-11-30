@@ -43,6 +43,8 @@ uv run pytest -q
 
 `main`에 `query-agent/` 또는 스키마 설명서가 바뀌어 올라가면 `.github/workflows/query-agent-deploy.yml`이 이미지(`teams/u1-3/app:query-agent-<sha>`)를 만들어 EKS `u1-3`에 적용한다.
 
+`kubectl` 명령은 `KUBECONFIG=~/.kube/u1-3.yaml`로 실행한다(기본 kubeconfig는 토큰이 만료돼 Unauthorized).
+
 처음 한 번:
 
 1. Secret: `rds-credentials`(DB)·`cost-agent-openai`(LLM·임베딩)는 있는 것을 쓴다. `query-agent-langsmith`(선택, 없으면 추적만 꺼짐)는 배포 전에 개인 kubeconfig로 만든다(배포 뒤에 만들면 `kubectl -n u1-3 rollout restart deployment/query-agent`):
@@ -67,5 +69,13 @@ docker run --rm -p 8000:8000 -e OPENAI_API_KEY -e OPENAI_MODEL -e EMBEDDING_MODE
 ```
 
 되돌리기: 앱은 `kubectl -n u1-3 rollout undo deployment/query-agent`. DB는 새로 만든 스키마만 지우면 된다(`DROP SCHEMA agent, agent_internal, query_agent CASCADE`, public·airflow는 그대로).
+
+템플릿 운영: 새로 만든 SQL로 답하면 템플릿이 `query_agent.sql_template`에 `pending`으로 쌓인다. 검색은 `approved`만 쓰므로 사람이 보고 승인한다(바로 반영, 재시작 불필요). 알림·자동 승인은 아직 없다.
+
+```bash
+kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin list --status pending
+kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin show 3
+kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin approve 3   # reject도 같은 형식
+```
 
 개발 도구(MCP Inspector·Claude Code)는 `kubectl exec -i -n u1-3 deploy/query-agent -- python -m app.mcp_server --readonly`로 붙는다. 템플릿 승인도 같은 방식(`python -m app.template_admin list|approve`).
