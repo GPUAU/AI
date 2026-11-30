@@ -16,6 +16,8 @@ spec:
   selector:
     matchLabels:
       app: cost-agent
+  # 무중단 롤링: 새 Pod가 준비된 뒤 옛 Pod를 내린다. 배포 중에는 cost-agent가 2개 떠서 limits가 2배로 잡힌다.
+  # 팀 할당 limits.cpu 4코어: 다른 서비스 2.5 + cost-agent 0.7 × 2 = 3.9 ≤ 4 (아래 CPU 상한을 올리면 배포가 막힌다).
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -76,7 +78,9 @@ spec:
               cpu: 500m
               memory: 768Mi
             limits:
-              cpu: "1"   # 팀 할당 limits.cpu 4코어: 다른 서비스 2.5 + 배포 중 옛 Pod 0.5 → 새 Pod는 1코어까지 (2로 올렸다가 exceeded quota)
+              # 무중단 롤링 배포가 팀 할당 안에 들어가는 최대값 (위 strategy 주석). 1코어면 2.5 + 1 × 2 = 4.5로 막혔다 (#119).
+              # 스캔 부서 문서 8개(쪽마다 OCR) 측정: 1코어 188초, 0.7코어 264초 (+40%). 시작이 백그라운드 작업이라 시간 제한에 걸리지 않음.
+              cpu: 700m
               memory: 1536Mi
           readinessProbe:
             httpGet:
