@@ -252,6 +252,16 @@ table.t tr.hl td{{background:#FFF7F8}}
 .note{{font-size:7.8pt;color:#6B7280;margin-top:5px}}
 ul.note{{font-size:8.3pt;padding-left:15px}}
 .keep{{break-inside:avoid}}
+.cover h1{{text-align:center;font-size:21pt;margin:22px 0 18px}}
+table.kv{{width:100%;border-collapse:collapse;font-size:9.4pt;margin-bottom:6px}}
+table.kv th{{background:#F4F5F7;font-weight:500;text-align:left;width:17%;padding:8px 10px;border:.6pt solid #D9DEE5;vertical-align:top}}
+table.kv td{{padding:8px 10px;border:.6pt solid #D9DEE5;vertical-align:top}}
+table.kv.sec th,table.kv.sec td{{border-left:0;border-right:0}}
+table.kv.sec{{border-top:1pt solid #4B5159}}
+table.kv ul{{margin:0;padding-left:16px}}
+.cover h2{{margin-top:20px}}
+.opinion{{border:1pt solid #1A1D21;padding:13px 16px;margin-top:18px}}.opinion b{{display:block;margin-bottom:5px;font-size:10pt}}
+.fill{{background:#FFF3C4;color:#8A5A00;padding:0 2px}}
 .tools{{display:flex;justify-content:flex-end;gap:8px;width:min(210mm,calc(100% - 24px));margin:16px auto 0}}
 .tools button{{font:inherit;padding:7px 16px;border:1px solid #c9ced6;background:#fff;cursor:pointer}}
 .tools button.primary{{background:#ea002c;border-color:#ea002c;color:#fff}}
@@ -327,7 +337,59 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
     logo_img = f'<img src="data:image/png;base64,{logo}" alt="SK telecom">' if logo else '<b>SK telecom</b>'
     runhead = f'<div class="runhead">{logo_img}<span>GPU 요금 제안 검토 보고서 · {doc_no}</span></div>'
 
-    # ---------- 1쪽: 요약
+    # ---------- 1쪽: 검토보고서 표지 (작성 정보는 승인 전 확인 카드에서 받고, 비우면 기입 칸으로 남긴다)
+    rm = s.report_meta or {}
+    fill = lambda v, ph: e(v) if v else f'<span class="fill">{e(ph)}</span>'  # noqa: E731
+    acq_krw = _f(a.get("acquisition_amount")) if a.get("acquisition_currency") == "KRW" else acq * fx
+    acq_note = ", 예시값" if (a.get("grades") or {}).get("acquisition_amount") == "예시값" else ""
+    opex_txt = f"{_krw(krw_total)}" if krw_total else _usd(operating, 0)
+    sched = ""
+    if rm.get("schedule_start") and rm.get("schedule_end"):
+        d0, d1 = (datetime.strptime(rm[k], "%Y-%m-%d") for k in ("schedule_start", "schedule_end"))
+        sched = f"{d0:%Y. %m. %d} ~ {d1:%Y. %m. %d} (총 {max(1, round((d1 - d0).days / 30.44))}개월)"
+    terms_opt = f" · 약정 옵션 {' / '.join(f'{t.years}년' for t in s.terms)}" if s.terms else ""
+    key_points = [f"제안가 GPU·시간당 {_usd(cand)} (원가 {_usd(cost)}, {method} {_pct(margin)})"
+                  + (", " + " / ".join(f"{t.years}년 약정 {_usd(t.price)}" for t in s.terms) if s.terms else "")]
+    be_txt = f" (손익분기 가동률 {_pct(be['candidate'])})" if be.get("candidate") is not None else ""
+    if m and m.count and m.min is not None:
+        if cand < m.min:
+            key_points.append(f"시장 공개가 최저 {_usd(m.min)}보다 {_pct(1 - cand / m.min)} 낮은 가격으로 가격 경쟁력 확보{be_txt}")
+        elif m.max is not None and cand > m.max:
+            key_points.append(f"시장 공개가 최고 {_usd(m.max)}보다 {_pct(cand / m.max - 1)} 높아 수주 경쟁력 확인 필요{be_txt}")
+        elif m.median:
+            side = "낮은" if cand <= m.median else "높은"
+            key_points.append(f"시장 공개가 범위({_usd(m.min)}~{_usd(m.max or m.min)}) 안, 중앙값 {_usd(m.median)}보다 "
+                              f"{_pct(abs(1 - cand / m.median))} {side} 가격{be_txt}")
+    opinion_title = {"승인 권고": "승인", "조건부": "조건부 승인", "재검토": "재검토"}.get(verdict, verdict)
+    issues = [formal(f.message) for f in found]
+    if verdict == "재검토":
+        opinion = f"{'; '.join(issues)} — 이 사항을 해소한 뒤 다시 검토해야 함 (세부 조건은 2쪽 참조)."
+    elif issues:
+        opinion = f"{'; '.join(issues)} — 이 사항을 보완하는 조건으로 승인을 요청함 (세부 조건은 2쪽 참조)."
+    else:
+        opinion = "원가·시장 비교·손익분기 검토에서 승인 전에 확인할 점이 없어 원안대로 승인을 요청함 (세부 내용은 2쪽 참조)."
+    H.append('<section class="page cover">' + runhead)
+    H.append(f'<h1>{e(model)} {gpus}장 GPU 서비스 요금 제안 검토보고서</h1>')
+    H.append(f'<table class="kv"><tr><th>문서번호</th><td>{fill(rm.get("report_doc_no"), f"제 {now:%Y} - 000 호")}</td>'
+             f'<th>작성일자</th><td>{now:%Y년 %m월 %d일}</td></tr>'
+             f'<tr><th>작성부서 / 작성자</th><td colspan="3">{fill(rm.get("report_dept"), "[부서명]")} / '
+             f'{fill(rm.get("report_author"), "[직급 성명]")}</td></tr></table>')
+    H.append('<h2>1. 검토 개요</h2><table class="kv sec">'
+             f'<tr><th>건명</th><td>{e(model)} {gpus}장 GPU 서비스(온디맨드) 요금 제안 검토</td></tr>'
+             f'<tr><th>제안사</th><td>{fill(rm.get("proposer_org"), "[제안 기업 또는 기관명]")} '
+             f'(담당자: {fill(rm.get("proposer_contact"), "[성명 / 연락처]")})</td></tr>'
+             f'<tr><th>제안 접수일</th><td>{now:%Y년 %m월 %d일} (원가 산정 보고서 작성일)</td></tr>'
+             f'<tr><th>제안 목적</th><td>{e(model)} {gpus}장 규모 GPU 서비스의 판매 요금을 원가 기반으로 산정하고, '
+             '시장 공개가와 비교해 제안가의 수익성·경쟁력을 검토함</td></tr></table>')
+    H.append('<h2>2. 제안 주요 내용</h2><table class="kv sec">'
+             f'<tr><th>사업 범위</th><td>{e(model)} GPU {gpus}장 온디맨드 서비스 제공 (연간 유료 GPU 시간 {hours:,.0f}시간, '
+             f'가동률 {_pct(util)} 가정)</td></tr>'
+             f'<tr><th>소요 예산</th><td>초기 취득비 {_usd(acq, 0)} (약 {_krw(acq_krw)}{acq_note}) · 연간 운영비 {opex_txt} (VAT 별도)</td></tr>'
+             f'<tr><th>추진 일정</th><td>{fill(sched, f"{now:%Y}. 00. 00 ~ {now:%Y}. 00. 00 (총 0개월)")}{e(terms_opt)}</td></tr>'
+             f'<tr><th>핵심 제안 사항</th><td><ul>{"".join(f"<li>{e(x)}</li>" for x in key_points)}</ul></td></tr></table>')
+    H.append(f'<div class="opinion keep"><b>검토 의견: {e(opinion_title)}</b>{e(opinion)}</div></section>')
+
+    # ---------- 2쪽: 검토 결과 (요약)
     vs = VERDICT_SENTENCE.get(verdict, f"‘{verdict}’를")
     lead = e(_t(f"{model} {gpus}장 GPU 서비스를 GPU·시간당 {_usd(cand)}({method} {_pct(margin)})로 "
                 f"제안하는 안에 대해 {vs} 권고합니다.")).replace(e(vs), f"<b>{e(vs)}</b>", 1)
@@ -343,7 +405,7 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
     vtag = {"재검토": "t-rev", "조건부": "t-cond", "승인 권고": "t-ok"}.get(verdict, "")
 
     H.append('<section class="page">' + runhead)
-    H.append(f'''<div class="title-row"><div><h1>{e(model)} {gpus}장 GPU 서비스<br>요금 제안 검토 보고서</h1>
+    H.append(f'''<div class="title-row"><div><h2 class="first">3. 검토 결과</h2>
 <dl class="meta"><dt>보고 일자</dt><dd>{now:%Y년 %m월 %d일}</dd><dt>대상</dt><dd>{e(model)} × {gpus}장 · 온디맨드 기준</dd>
 <dt>원가 근거</dt><dd>{e(source)} · 가정값 {len(a.get("sources") or {})}건</dd><dt>작성</dt><dd>원가 에이전트 산정 · 담당자 검토</dd></dl></div>
 <table class="approval"><tr><td class="side" rowspan="2">결재</td><th>담당</th><th>팀장</th><th>본부장</th></tr><tr><td></td><td></td><td></td></tr></table></div>''')
