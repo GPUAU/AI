@@ -303,7 +303,7 @@ class GraphCostAgent(CostAgent):
             return "ask_user", {"kind": "terms"}
         if not self._review_current(s):
             return "review_price", {}
-        if self._pending_findings(s):
+        if self._needs_review_card(s):
             return "ask_user", {"kind": "review"}
         return "finish", {}
 
@@ -334,6 +334,8 @@ class GraphCostAgent(CostAgent):
             out.append("승인 검토가 최신 입력을 반영하지 않음 → review_price")
         elif self._pending_findings(s):
             out.append(f"발견 사항 미처리 {len(self._pending_findings(s))}개 → ask_user(review)")
+        elif s.report_meta is None and s.approval is not None:
+            out.append("보고서 표지 기재 정보 미확인 → ask_user(review)")
         return out
 
     # ------------------------------------------------------------------ 도구
@@ -389,8 +391,8 @@ class GraphCostAgent(CostAgent):
                 raise _Refused("최신 시장 비교에서 제안가가 범위를 벗어났을 때만 묻는다")
             q = self._q_market(s)
         elif kind == "review":
-            if not self._sim_current(s) or not self._review_current(s) or not self._pending_findings(s):
-                raise _Refused("최신 승인 검토에 처리할 발견 사항이 있을 때만 묻는다 → review_price")
+            if not self._sim_current(s) or not self._review_current(s) or not self._needs_review_card(s):
+                raise _Refused("최신 승인 검토에 처리할 발견 사항이나 보고서 기재 정보가 남았을 때만 묻는다 → review_price")
             q = self._q_review(s)
         elif kind == "terms":
             if not s.goal.terms_years or s.simulation is None:

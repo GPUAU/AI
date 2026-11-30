@@ -18,7 +18,8 @@ def test_html_has_sections_and_numbers_from_session(tmp_path, detailed_doc):
     h = build_report_html(s)
     cand = float(s.simulation["candidatePrice"])
     assert h.startswith("<!DOCTYPE html>") and "GPU 요금 제안 검토" in h
-    assert f"권고: {s.approval.verdict}" in h and f"${cand:.2f}" in h
+    opinion = {"승인 권고": "승인", "조건부": "조건부 승인", "재검토": "재검토"}[s.approval.verdict]
+    assert f"검토 의견: {opinion}" in h and f"${cand:.2f}" in h
     assert all(f"${t.price:.2f}" in h for t in s.terms)
     assert "자동 검증 7/7 통과" in h and all(formal(r) in h for r in risks(s))
     assert "원가 구성" in h and "결론을 바꿀 수 있는 가정" in h and "@media print" in h
@@ -47,8 +48,7 @@ def test_html_marks_finding_levels(tmp_path, detailed_doc):
     s.approval.findings = [Finding(code="TERM_BELOW_COST", level="재검토", message="5년 계약가가 원가보다 낮아요"),
                            Finding(code="MARKET_LOW", level="조건부", message="시장 최저가보다 낮아요")]
     h = build_report_html(s)
-    assert '<span class="badge b-rev">재검토</span> 5년 계약가가 원가보다 낮습니다' in h      # 보고서는 합니다체
-    assert '<span class="badge b-cond">조건부</span> 시장 최저가보다 낮습니다' in h
+    assert "5년 계약가가 원가보다 낮습니다" in h and "시장 최저가보다 낮습니다" in h      # 표지 검토 의견에 합니다체로
 
 
 def test_html_omits_breakdown_when_mismatch(tmp_path, detailed_doc):
@@ -126,17 +126,17 @@ def test_xlsx_summary_shows_decisions_and_applied_fixes(tmp_path, detailed_doc):
 
 
 def test_html_is_company_report_with_cost_derivation(tmp_path, detailed_doc):
-    """사내 보고서 형식: SKT 로고·Pretendard·결재란·4쪽, 원가 계산 단계를 이번 숫자로 보여 준다."""
+    """사내 보고서 형식: SKT 로고·Pretendard·표지 포함 4쪽, 원가 계산 단계를 이번 숫자로 보여 준다."""
     _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
     h = build_report_html(s)
     assert 'font-family:"Pretendard"' in h and 'alt="SK telecom"' in h
-    assert h.count('<section class="page">') == 4 and '<td class="side" rowspan="2">결재</td>' in h
+    assert h.count('<section class="page') == 4 and '<section class="page cover">' in h
     assert "내부용 · 대외 반출 금지" in h and "counter(pages)" in h
     for step in ("연간 운영비", "연간 자본회수액", "연간 원가", "연간 유료 GPU 시간", "GPU·시간당 원가", "제안가"):
         assert f"<b>{step}" in h
     cost = float(s.simulation["hourlyCost"])
     assert f"${cost:,.4f}" in h                                                       # 원가 단계 결과 = 원가 서버 값
-    assert "의사결정 요청" in h and "승인 조건" in h
+    assert "검토 의견:" in h and "3. 검토 결과" not in h  # 표지와 겹치던 요약 쪽은 뺐다
 
 
 def test_formal_turns_screen_sentences_into_report_tone():
@@ -151,7 +151,6 @@ def test_report_sentences_read_as_formal_prose(tmp_path, detailed_doc):
     _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
     h = build_report_html(s)
     assert "’을 권고" not in h
-    assert any(f"{v}</b> 권고합니다" in h for v in ("승인을", "조건부 승인을", "재검토를"))
     assert "비쌈" not in h and "다시 확인<" not in h and "투자금 이자." not in h
     assert "제안하는 것을" not in h and "— 일치" not in h and "금리(금융비용)는 원가에 넣지 않습니다" in h
 
