@@ -359,10 +359,24 @@ RDS 현황 (2026-11-29 확인)
 
 ## 화면
 
-- 연결은 cost-agent와 같다. FE nginx가 `/agent/*`를 cost-agent로 넘기듯 `/query/*`를 query-agent Service로 넘긴다(FE `deploy/nginx/default.conf.template`).
+연결(2026-11-30 운영 반영, FE #75·#76)
+
+- FE nginx가 `/query/*`를 query-agent Service로 넘긴다(`deploy/nginx/default.conf.template`). SSE라 버퍼링·캐시를 끄고 앱의 `X-Accel-Buffering: no`를 앞단 Ingress까지 넘긴다(`proxy_pass_header`). 읽기 120초(앱이 15초마다 keepalive).
 - 인증은 FE Ingress(IP 허용 목록 + 팀 Basic Auth).
-- 답변에 수집 시각, 출처 링크, 경로(템플릿/생성 SQL)를 붙이고 실행한 SQL과 결과 표는 펼쳐 볼 수 있게 한다.
-- 적용 조건은 코드가 붙인다: 뷰의 고정 전제, 기준 수집 시각 범위, 표본 수, 잘림 여부. 모델·사업자·계약 유형 같은 단순 필터만 SQL에서 뽑아 보조로 적는다.
+- 화면은 새로 만들지 않고 기존 가격 Copilot 패널(사이드 패널·`index-erd.html`)에 붙였다. 패널은 BE 규칙 기반 조회(`/api/v1/agent-messages`)를 먼저 하고, BE가 범위 밖이라 되묻는 질문만 query-agent로 넘긴다.
+
+| BE 응답 | 처리 |
+| --- | --- |
+| `ANSWERED`, `NO_DATA` | BE 답(즉시) |
+| `NEEDS_CLARIFICATION` + 이유가 `modelId`(모델 없음)뿐 | BE 되묻기. query-agent도 똑같이 되묻는다 |
+| `NEEDS_CLARIFICATION` + 그 밖의 이유(`intent`·`contractType`·`countryCode`·`currency`·`providerIds`·`systemType`·`gpuCount` 등) | query-agent(진행 단계 → 토큰 스트리밍 → 출처·수집 시각) |
+| 민감 입력 오류 | BE 차단, 넘기지 않음 |
+
+- 근거: BE `AgentMessageService`의 되묻기 15곳. BE가 되묻는 이유를 바꾸면 넘김도 바뀐다(새 이유는 기본으로 넘어간다).
+- 대화: BE는 `sessionId`, query-agent는 `thread_id`로 따로 기억한다. 한 번 넘어간 대화는 '새 대화' 전까지 query-agent로 보내고, 처음 넘길 때 BE가 답한 직전 질문을 붙인다(차단된 질문 제외, 1000자 안).
+- query-agent가 실패하면 BE 되묻기 답과 "AI 분석을 사용할 수 없어 기본 조회 결과" 안내를 보여 준다.
+- 코드: FE `query-agent-client.js`(판단·SSE·마크다운·출처), `spring-copilot.js`(넘김 분기). 예시 카드는 BE가 답하는 질문이라 그대로 즉시 답한다.
+- 출처·수집 시각은 코드가 붙이고(`metadata.sources`·`collected_at`) 패널이 답 아래에 보여 준다. `metadata.notes`(적용 기준)는 SQL 생성 LLM이 쓰며 패널에는 아직 표시하지 않는다(답변 끝 "기준: …" 문장으로 대신).
 - Slack(나중): query-agent 안에 Socket Mode 봇을 두고 같은 그래프를 부른다. Ingress 변경 없음. 스레드 ID를 대화 ID로 쓴다.
 
 ## 관측과 평가
@@ -412,6 +426,7 @@ RDS 현황 (2026-11-29 확인)
 - 템플릿 승인 운영 검토: `pending`이 쌓이면 Slack 알림, 평가를 통과한 것만 자동 승인(`approve-from-eval`을 운영 DB에 쓰는 방법). 지금은 사람이 `template_admin`으로 본다
 - 평가에 BE 대조 검사 추가: BE API로도 답할 수 있는 문항은 BE 응답과 챗봇 답을 비교한다(어긋나면 전용 도구 재검토, Q1)
 - BE 요청: `/api/v1/market/summaries`에 국가 단위 비교(`comparisonType=SAME_COUNTRY`) 추가, Oracle(국가 없음) 처리
-- FE 수정(직접): `/query/` 프록시, `proxy_buffering off`, SSE 수신 화면
+- 넘어간 질문의 체감 지연(15~25초) 줄이기: 템플릿 의도 키, 결과가 많을 때 답변 단계 단축(트러블슈팅 "배포·운영")
+- BE 담당자와 넘김 규칙 공유(`clarificationFields`)
 - 웹 검색 넣을지 결정(넣으면 2C 전환 조건 검토)
 - Slack 앱 생성 권한(나중)
