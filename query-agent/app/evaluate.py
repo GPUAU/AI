@@ -2,6 +2,8 @@
 
     uv run python -m app.evaluate                 # 전체
     uv run python -m app.evaluate --only q02,q30  # 일부
+    OPENAI_MODEL=… ROUTER_MODEL=… JUDGE_MODEL=gpt-6.2-sol EMBEDDING_MODEL= uv run python -m app.evaluate
+                                                  # 모델 비교: 심사 모델 고정, 템플릿 끔
 결과: eval/results/<시각>.json(문항별 상세) + .md(요약). LangSmith에는 metadata eval_run·eval_id로 남는다.
 
 채점
@@ -15,8 +17,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import time
+from dataclasses import replace
 from datetime import datetime
 from itertools import permutations
 from pathlib import Path
@@ -242,14 +246,18 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
 async def main(only: set[str] | None, concurrency: int) -> Path:
     items = [it for it in yaml.safe_load(DATASET.read_text(encoding="utf-8")) if not only or it["id"] in only]
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
-    llm = OpenAILLM(LLMSettings.from_env())
+    settings = LLMSettings.from_env()
+    llm = OpenAILLM(settings)
+    # 답변 심사는 테스트 대상과 따로 고정한다(모델을 바꿔 비교할 때 자기 답을 자기가 채점하지 않게)
+    judge_model = os.getenv("JUDGE_MODEL") or settings.model
+    judge_llm = OpenAILLM(replace(settings, model=judge_model, router_model=judge_model))
     sem = asyncio.Semaphore(concurrency)
     async with connect() as tools:
         graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
 
         async def one(item):
             async with sem:
-                r = await run_item(item, graph, tools, llm, run_id)
+                r = await run_item(item, graph, tools, judge_llm, run_id)
                 print(f"{r['id']} {r['status']:>3} 경로 {r.get('route')}  {r.get('sql_detail', '')}", flush=True)
                 return r
 
@@ -258,7 +266,7 @@ async def main(only: set[str] | None, concurrency: int) -> Path:
     RESULTS.mkdir(parents=True, exist_ok=True)
     base = RESULTS / run_id
     meta = {"run_id": run_id, "model": llm.settings.model, "router_model": llm.settings.router_model,
-            "count": len(results)}
+            "judge_model": judge_model, "templates": bool(os.getenv("EMBEDDING_MODEL")), "count": len(results)}
     base.with_suffix(".json").write_text(json.dumps({"meta": meta, "results": results}, ensure_ascii=False,
                                                     indent=2, default=str), encoding="utf-8")
     base.with_suffix(".md").write_text(report(meta, results), encoding="utf-8")
@@ -277,7 +285,8 @@ def report(meta: dict, results: list) -> str:
     secs = [r["seconds"] for r in results if "seconds" in r and r.get("route") == "sql"]
     by_status = {s: sum(r["status"] == s for r in results) for s in ("통과", "실패", "보류", "오류")}
     lines = [f"# query-agent 평가 {meta['run_id']}", "",
-             f"모델 `{meta['model']}` (라우터 `{meta['router_model']}`), {meta['count']}문항", "",
+             f"모델 `{meta['model']}` (라우터 `{meta['router_model']}`, 심사 `{meta.get('judge_model', meta['model'])}`), "
+             f"{meta['count']}문항", "",
              "| 항목 | 결과 |", "| --- | --- |",
              f"| 종합 | 통과 {by_status['통과']} · 실패 {by_status['실패']} · 보류 {by_status['보류']} · 오류 {by_status['오류']} |",
              f"| 경로 | {rate(done, 'route_ok')} |",
