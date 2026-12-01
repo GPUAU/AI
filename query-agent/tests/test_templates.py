@@ -9,7 +9,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent import ask
 from app.config import Settings
-from app.graph import build_graph
+from app.graph import Background, build_graph
 from app.mcp_server import build_server
 from app.templates import key_conditions, mask_question, sql_hash
 from app.tools import Catalog, connect
@@ -126,17 +126,21 @@ async def test_readonly_server_searches_without_write_tool(settings, cleanup):
         assert (await tools.call("search_templates", {"question": MARK}))["template"] is None
 
 
-async def test_graph_skips_save_after_retry(settings, cleanup):
-    """SQL만 다시 만든 턴은 뼈대가 처음 것이라 실행된 SQL과 어긋날 수 있어 저장하지 않는다."""
+async def test_graph_saves_template_from_final_sql_after_retry(settings, cleanup):
+    """뼈대는 답변 뒤에 실행된 SQL로 만든다. 재시도한 턴도 버린 SQL이 아니라 마지막 SQL로 저장한다."""
     q = f"{MARK} 재시도한 질문"
     llm = FakeLLM(router=[route(question=q)], schema=[{"views": ["offer_latest"]}],
                   template=[{"template_sql": GOOD_SQL.replace("'H100'", ":model")}],
                   sql=[{"sql": "SELECT pg_sleep(1)", "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["답"])
     async with connect(build_server(settings, embedder=FakeEmbedder())) as tools:
-        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        background = Background()
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools), background)
         events = [e async for e in ask(graph, "t1", q)]
+        await background.drain()
     assert any(e["type"] == "retry" for e in events) and events[-1]["answer"] == "답"
-    assert not any(e["type"] == "template_saved" for e in events)
+    template_input = [c[1] for c in llm.calls if c[0] == "template"][0]
+    assert GOOD_SQL in template_input and "pg_sleep" not in template_input
+    assert len(background.saved["t1"]) == 1
 
 
 async def test_graph_reuses_approved_template_and_saves_new_one(settings, cleanup):
@@ -146,13 +150,16 @@ async def test_graph_reuses_approved_template_and_saves_new_one(settings, cleanu
                   schema=[{"views": ["offer_latest"]}], template=[{"template_sql": GOOD_SQL.replace("'H100'", ":model")}],
                   sql=[{"sql": GOOD_SQL, "notes": []}] * 2, answer=["첫 답", "둘째 답"])
     async with connect(build_server(settings, embedder=embedder)) as tools:
-        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        background = Background()
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools), background)
         first = [e async for e in ask(graph, "t1", q)]
-        assert "make_template" in steps(first)
+        await background.drain()
+        assert len(background.saved["t1"]) == 1 and not any(e["type"] == "template" for e in first)
         with psycopg.connect(settings.database_url, autocommit=True) as conn:
             conn.execute("UPDATE query_agent.sql_template SET status = 'approved' WHERE embedding_model = 'fake-test'")
         second = [e async for e in ask(graph, "t2", q)]
-    # 템플릿이 맞으면 뷰 선택·템플릿 생성 LLM을 건너뛴다
-    assert "make_template" not in steps(second)
+        await background.drain()
+    # 템플릿이 맞으면 뷰 선택 LLM을 건너뛰고, 맞은 턴은 다시 저장하지 않는다
+    assert "t2" not in background.saved and "schema" in steps(second)
     assert [e for e in second if e["type"] == "template"][0]["similarity"] > 0.99
     assert [c[0] for c in llm.calls].count("schema") == 1 and [c[0] for c in llm.calls].count("template") == 1

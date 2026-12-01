@@ -33,7 +33,8 @@ class AppState:
 
 
 def build_server(settings: Settings, readonly: bool = False, embedder: Embedder | None = None) -> MCPServer:
-    """embedder를 넘기지 않으면 설정(EMBEDDING_MODEL·OPENAI_API_KEY)으로 만든다. 없으면 템플릿 기능을 끈다."""
+    """embedder를 넘기지 않으면 설정(EMBEDDING_MODEL·OPENAI_API_KEY)으로 만든다.
+    없으면 템플릿 도구를 노출하지 않는다(그래프가 검색·뼈대 생성 LLM을 부르지 않게)."""
     if embedder is None and settings.embedding_model and settings.openai_api_key:
         embedder = Embedder(settings.openai_api_key, settings.embedding_model)
 
@@ -75,6 +76,9 @@ def build_server(settings: Settings, readonly: bool = False, embedder: Embedder 
         state: AppState = ctx.request_context.lifespan_context
         return await db.lookup_sources(state.pool, {"providers": providers, "models": models,
                                                     "countries": countries, "contracts": contracts})
+
+    if embedder is None:
+        return mcp
 
     @mcp.tool(annotations=READ_ONLY)
     async def search_templates(question: str, ctx: Context, context: dict | None = None) -> dict:
