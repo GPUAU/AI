@@ -1,26 +1,35 @@
 """질문 처리 그래프 (LangGraph).
 
-라우터 → 템플릿 검색 → 스키마 → (템플릿 생성) → SQL 생성 → 검증 → 실행 → 답변.
+라우터 → 템플릿 검색 → 스키마 → SQL 생성 → 검증 → 실행 → 답변 → 출처 → (템플릿 저장, 백그라운드).
 어느 노드가 어떤 도구를 부를지는 엣지가 정한다(LLM이 도구를 고르지 않는다). 재시도·되돌아가기는 코드가 통제한다.
 민감 입력 검사는 그래프 밖(agent.py)에서 LLM·추적 전에 한다.
+템플릿 뼈대는 답변 뒤에 실행된 SQL로 만든다. 뼈대와 실행 SQL이 어긋나지 않고, 미적중 질문의 LLM 호출이 한 번 준다.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import time
 from typing import Literal, TypedDict
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
 from . import prompts as P
 from .llm import LLM, record_tokens
+from .sqlfacts import VALUE_COLUMNS, extract
 from .sqlguard import views_in
 from .tools import Catalog, MCPTools
+
+log = logging.getLogger("query-agent")
 
 MAX_ATTEMPTS = 3  # SQL 생성~실행 실패 허용 횟수
 HISTORY = 6  # 라우터에 넘기는 최근 메시지 수
 ROWS_FOR_ANSWER = 50
+KNOWN_VALUES_TTL = 3600  # 0건 점검에 쓰는 모델·사업자·국가 목록 캐시(초)
 
 TIMEOUT_ANSWER = "조회 시간이 초과됐습니다. 모델·사업자·국가·기간 같은 조건을 좁혀 다시 물어봐 주세요."
 GIVE_UP_ANSWER = "이 질문은 조회 SQL을 만들지 못했습니다. 조건을 바꾸거나 더 구체적으로 물어봐 주세요."
@@ -33,7 +42,7 @@ class QState(TypedDict, total=False):
     context: dict  # 누적 조건. 다음 턴으로 넘어간다
     question: str  # context와 합쳐 다시 쓴 질문
     route: str  # sql | clarify | reject
-    template: dict | None  # {"sql": 템플릿, "source": "search" | "generated", "id"?, "similarity"?}
+    template: dict | None  # 검색으로 맞은 템플릿 {"sql", "source": "search", "id", "similarity"}. 없으면 None
     selected_views: list[str]
     schema_retry: bool  # 뷰 누락으로 돌아왔는지(돌아오면 항상 LLM이 다시 고른다)
     sql: str | None
@@ -44,11 +53,14 @@ class QState(TypedDict, total=False):
     result: dict | None
     provenance: dict | None  # 답변 근거의 출처 링크·수집 시각(lookup_sources)
     answer: str | None
-    saved_template_id: int | None  # 이번 턴에 pending으로 저장한 템플릿
+    value_checked: bool  # 0건이라 필터 값을 확인하고 한 번 다시 만들었는지
+    missing_values: list[str]  # 데이터에 없는 필터 값(다시 만들어도 그대로일 때 답변에 넘김)
+    conditions: list[str]  # SQL에서 코드로 뽑은 적용 조건·주의
 
 
 TURN_FIELDS = {"question": None, "route": None, "template": None, "selected_views": [], "schema_retry": False,
-               "sql": None, "notes": [], "errors": [], "last_error": None, "attempts": 0, "saved_template_id": None, "result": None, "provenance": None, "answer": None}
+               "sql": None, "notes": [], "errors": [], "last_error": None, "attempts": 0, "result": None,
+               "provenance": None, "answer": None, "value_checked": False, "missing_values": [], "conditions": []}
 
 # 결과 열 → 출처 조회 조건. 결과에 그 열이 있으면 결과 값을, 없으면 라우터가 뽑은 조건을 쓴다
 SOURCE_COLUMNS = {"providers": (("provider_name", "provider"), "provider"),
@@ -72,12 +84,83 @@ def source_filters(result: dict, context: dict | None) -> dict:
     return out
 
 
+def normalize(value: str) -> str:
+    return "".join(c for c in value.lower() if c.isalnum())
+
+
+def similar(value: str, known: str) -> bool:
+    """오타로 볼 만큼 겹치는가. 대소문자·공백·기호를 빼고 같거나, 둘 다 3자 이상이면서 한쪽이 다른 쪽을 품는다(H10 ⊂ H100).
+    2자 국가 코드는 같을 때만(CHINA가 IN을 품는다고 오타로 보지 않게)."""
+    a, b = normalize(value), normalize(known)
+    return bool(a) and (a == b or (min(len(a), len(b)) >= 3 and (a in b or b in a)))
+
+
 def has_data(result: dict) -> bool:
     """0건 집계(count 0, 나머지 NULL)는 근거가 없다."""
     return any(v not in (None, 0) for row in result["rows"] for v in row)
 
 
-def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
+class Background:
+    """답변 뒤에 도는 작업(템플릿 뼈대 생성·저장). 응답(done)과 대화 락을 붙잡지 않는다.
+    실패는 로그만 남긴다. 종료할 때·평가가 저장 결과를 읽을 때 drain으로 기다린다."""
+
+    def __init__(self, limit: int = 2, record: bool = True):
+        self.tasks: set[asyncio.Task] = set()
+        self.limit = asyncio.Semaphore(limit)
+        self.record = record  # 평가·테스트만 저장 ID를 모은다(운영은 쌓이기만 하므로 끔)
+        self.saved: dict[str, list[int]] = {}  # 대화 ID → 저장한 템플릿 ID
+
+    def spawn(self, coro) -> None:
+        task = asyncio.create_task(self._run(coro))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _run(self, coro) -> None:
+        async with self.limit:
+            try:
+                await coro
+            except Exception:  # noqa: BLE001 - 템플릿 저장은 best-effort
+                log.warning("템플릿 저장 실패", exc_info=True)
+
+    async def drain(self, timeout: float | None = None) -> None:
+        """남은 작업을 기다린다. 시간을 넘기면 취소한다(종료 때 MCP를 닫기 전에 부른다)."""
+        if not self.tasks:
+            return
+        _, pending = await asyncio.wait(set(self.tasks), timeout=timeout)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+
+def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, background: Background | None = None):
+    background = background or Background()
+    known: dict[str, tuple[float, set[str] | None]] = {}  # 컬럼 → (읽은 시각, 데이터에 있는 값)
+
+    async def known_values(col: str) -> set[str] | None:
+        hit = known.get(col)
+        if hit and time.monotonic() - hit[0] < KNOWN_VALUES_TTL:
+            return hit[1]
+        r = await tools.call("run_query", {"sql": f"SELECT DISTINCT {col} FROM offer_latest WHERE {col} IS NOT NULL"})
+        if not r.get("ok") or r["truncated"]:
+            return None  # 못 읽으면 확인하지 않는다. 실패는 캐시하지 않는다
+        known[col] = (time.monotonic(), values := {str(row[0]) for row in r["rows"]})
+        return values
+
+    async def missing_values(sql: str) -> tuple[list[str], list[str]]:
+        """WHERE에 건 모델·사업자·국가 값 중 데이터에 없는 것. (오타로 보이는 것, 그냥 없는 것).
+        오타 = 대소문자·기호를 빼고 비교해 있는 값과 겹침(h100, H10 → H100). 목록을 못 읽으면 확인하지 않는다."""
+        typos, absent, filters = [], [], extract(sql).filters
+        for col in VALUE_COLUMNS:
+            if col not in filters or (have := await known_values(col)) is None:
+                continue
+            for v in sorted(str(v) for v in filters[col] if str(v) not in have):
+                close = [h for h in sorted(have) if similar(v, h)]
+                if close:
+                    typos.append(f"{col} {v} (비슷한 값: {', '.join(close)}. 있는 값: {', '.join(sorted(have)[:40])})")
+                else:
+                    absent.append(f"{col} {v}")
+        return typos, absent
     async def start_turn(state: QState) -> dict:
         messages = [*state.get("messages", []), {"role": "user", "content": state["input"]}]
         return {**TURN_FIELDS, "messages": messages}
@@ -120,16 +203,11 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
             views = []
         update = {"selected_views": sorted(set(views)) or list(P.VIEW_NAMES)}  # 비었거나 깨지면 전부(A안)
         if state.get("schema_retry"):
-            update["template"] = None  # 뷰가 바뀌었으니 뼈대도 다시 만든다
+            update["template"] = None  # 뷰가 바뀌었으니 맞았던 템플릿은 버린다
         return update
 
     def view_docs(state: QState) -> str:
         return f"{catalog.get('공통 규칙')}\n\n{catalog.views(state['selected_views'])}"
-
-    async def make_template(state: QState) -> dict:
-        user = f"{view_docs(state)}\n\n{catalog.get('예시')}\n\n질문: {state['question']}"
-        out = await llm.json("template", P.TEMPLATE_SYSTEM, user, P.TEMPLATE_SCHEMA)
-        return {"template": {"sql": out["template_sql"], "source": "generated"}}
 
     async def make_sql(state: QState) -> dict:
         parts = [view_docs(state), catalog.get("예시"),
@@ -162,7 +240,16 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
     async def execute(state: QState) -> dict:
         r = await tools.call("run_query", {"sql": state["sql"]})
         if r["ok"]:
-            return {"result": r, "last_error": None}
+            if has_data(r):
+                return {"result": r, "last_error": None}
+            # 0건: 필터 값 오타(모델명 대소문자 등)면 있는 값을 주고 한 번만 다시 만든다.
+            # 데이터가 아직 없는 모델(VR200)처럼 그냥 없는 값은 다시 만들지 않고 답변이 밝힌다
+            typos, absent = await missing_values(state["sql"])
+            if typos and not state.get("value_checked") and state.get("attempts", 0) + 1 < MAX_ATTEMPTS:
+                return {**failed(state, "필터 값이 데이터에 없습니다: " + "; ".join(typos), retry_schema=False),
+                        "value_checked": True}
+            return {"result": r, "last_error": None,
+                    "missing_values": [*absent, *(t.split(" (")[0] for t in typos)]}
         kind = r["error"]["type"]
         if kind == "timeout":  # 재생성해도 같다. 조건을 좁혀 달라고 안내
             return {"answer": TIMEOUT_ANSWER, "last_error": None}
@@ -174,15 +261,20 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
         r = state["result"]
         payload = {"columns": r["columns"], "rows": r["rows"][:ROWS_FOR_ANSWER], "row_count": r["row_count"],
                    "truncated": r["truncated"] or r["row_count"] > ROWS_FOR_ANSWER}
-        user = (f"질문: {state['question']}\n기준(notes): {json.dumps(state.get('notes', []), ensure_ascii=False)}\n"
+        facts = extract(state["sql"])
+        conditions = [*facts.conditions(), *facts.warnings(),
+                      *(f"데이터에 없는 값: {m}" for m in state.get("missing_values") or [])]
+        user = (f"질문: {state['question']}\n"
+                f"SQL 조건(코드 확인): {json.dumps(conditions, ensure_ascii=False)}\n"
+                f"기준(notes): {json.dumps(state.get('notes', []), ensure_ascii=False)}\n"
                 f"조회 결과: {json.dumps(payload, ensure_ascii=False, default=str)}")
         if not hasattr(llm, "stream"):
-            return {"answer": await llm.text("answer", P.ANSWER_SYSTEM, user)}
+            return {"answer": await llm.text("answer", P.ANSWER_SYSTEM, user), "conditions": conditions}
         write, parts = get_stream_writer(), []
         async for piece in llm.stream("answer", P.ANSWER_SYSTEM, user):
             parts.append(piece)
             write({"type": "token", "text": piece})  # FastAPI가 SSE token 이벤트로 보낸다
-        return {"answer": "".join(parts).strip()}
+        return {"answer": "".join(parts).strip(), "conditions": conditions}
 
     async def sources(state: QState) -> dict:
         """출처·수집 시각은 코드가 붙인다(LLM이 만들지 않음). 답변 뒤에 돌아 첫 토큰을 늦추지 않는다.
@@ -200,22 +292,22 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
         return {"provenance": {"sources": found["sources"], "collected_at": found["collected_at"],
                                "truncated": found["truncated"]}}
 
-    async def save_template(state: QState) -> dict:
-        """새로 만든 템플릿으로 답했으면 pending으로 저장한다(best-effort, 실패해도 답변은 그대로).
-        재시도한 턴은 저장하지 않는다. SQL만 다시 만들면 뼈대는 처음 것이라 실행된 SQL과 어긋날 수 있다."""
-        template = state.get("template")
-        if (template and template["source"] == "generated" and state.get("result") and not state.get("attempts")
-                and "save_template" in tools.names):
-            try:
-                saved = await tools.call("save_template", {
-                    "question": state["question"], "context": state.get("context"),
-                    "sql_template": template["sql"], "example_sql": state["sql"]})
-                if saved.get("embedding"):
-                    record_tokens("embedding", saved["embedding"]["tokens"])
-                if saved.get("saved"):
-                    return {"saved_template_id": saved["id"]}
-            except Exception:  # noqa: BLE001
-                pass
+    async def build_and_save(question: str, context: dict | None, sql: str, thread_id: str) -> None:
+        user = f"질문: {question}\n조건: {json.dumps(context or {}, ensure_ascii=False)}\n\n실행한 SQL:\n{sql}"
+        out = await llm.json("template", P.TEMPLATE_SYSTEM, user, P.TEMPLATE_SCHEMA)
+        saved = await tools.call("save_template", {"question": question, "context": context,
+                                                   "sql_template": out["template_sql"], "example_sql": sql})
+        if saved.get("embedding"):
+            record_tokens("embedding", saved["embedding"]["tokens"])
+        if saved.get("saved") and background.record:
+            background.saved.setdefault(thread_id, []).append(saved["id"])
+
+    async def save_template(state: QState, config: RunnableConfig) -> dict:
+        """템플릿 없이 답했으면 실행된 SQL로 뼈대를 만들어 pending으로 저장한다(사람이 승인해야 검색에 나온다).
+        LLM 호출이라 백그라운드로 돌려 답변 완료(done)를 늦추지 않는다."""
+        if state.get("template") is None and state.get("result") and "save_template" in tools.names:
+            background.spawn(build_and_save(state["question"], state.get("context"), state["sql"],
+                                            config["configurable"]["thread_id"]))
         return {}
 
     async def give_up(state: QState) -> dict:
@@ -228,9 +320,6 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
 
     def after_router(state: QState) -> Literal["template_search", "finish"]:
         return "template_search" if state["route"] == "sql" else "finish"
-
-    def after_schema(state: QState) -> Literal["make_template", "make_sql"]:
-        return "make_sql" if state.get("template") else "make_template"
 
     def retry_target(state: QState) -> str | None:
         """방금 단계가 실패했으면 돌아갈 곳. 성공이면 None."""
@@ -250,7 +339,7 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
 
     g = StateGraph(QState)
     for name, fn in [("start_turn", start_turn), ("router", router), ("template_search", template_search),
-                     ("schema", schema), ("make_template", make_template), ("make_sql", make_sql),
+                     ("schema", schema), ("make_sql", make_sql),
                      ("validate", validate), ("execute", execute), ("answer", answer), ("sources", sources),
                      ("save_template", save_template),
                      ("give_up", give_up), ("finish", finish)]:
@@ -259,8 +348,7 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
     g.add_edge("start_turn", "router")
     g.add_conditional_edges("router", after_router)
     g.add_edge("template_search", "schema")
-    g.add_conditional_edges("schema", after_schema)
-    g.add_edge("make_template", "make_sql")
+    g.add_edge("schema", "make_sql")
     g.add_edge("make_sql", "validate")
     g.add_conditional_edges("validate", after_validate)
     g.add_conditional_edges("execute", after_execute)

@@ -16,6 +16,23 @@ uv run pytest -q
 
 셸에 `OPENAI_API_KEY`가 이미 있으면 `.env`보다 우선한다(배포 Secret 우선). 로컬에서 `.env` 키를 쓰려면 `env -u OPENAI_API_KEY`를 붙인다.
 
+### 로컬 테스트 DB
+
+테스트·평가는 로컬 DB(`QUERY_DATABASE_URL`)를 그대로 읽는다. 지금 가격 조건(`is_fresh`, 48시간 안에 확인)이 있어 덤프가 이틀 넘게 지나면 지금 가격을 쓰는 테스트 3개가 0건으로 실패한다. 그때는 RDS 덤프를 새로 받아 새 DB에 복원한다(RDS는 읽기만).
+
+```bash
+D=gpu_erd_rds_$(date +%Y%m%d)
+KUBECONFIG=~/.kube/u1-3.yaml kubectl -n u1-3 exec deploy/airflow-scheduler -c scheduler -- \
+  sh -c 'pg_dump "$DATABASE_URL" -n public -Fc --no-owner --no-privileges' > ~/Desktop/$D.dump
+docker exec gpuau-ai-db createdb -U postgres $D
+docker cp ~/Desktop/$D.dump gpuau-ai-db:/tmp/$D.dump
+docker exec gpuau-ai-db pg_restore -U postgres -d $D --no-owner --no-privileges /tmp/$D.dump
+U=postgresql://postgres:postgres@127.0.0.1:5435/$D
+QUERY_DATABASE_URL=$U uv run python -m app.template_admin views && QUERY_DATABASE_URL=$U uv run python -m app.template_admin init
+```
+
+복원 오류 "schema public already exists" 1건은 무시한다. `QUERY_DATABASE_URL`은 export하지 않는다(셸에 남으면 `.env`를 가린다). 그다음 `.env`의 `QUERY_DATABASE_URL`을 새 DB로 바꾼다. 갓 복원한 DB는 통계(ANALYZE)가 돌기 전이라 첫 실행에서 이력 조회가 테스트 제한(1초)을 넘길 수 있다. 다시 돌리면 된다.
+
 ## API
 
 `POST /v1/messages` `{"message": "질문", "thread_id": "이전 start의 thread_id(선택)"}` → `text/event-stream`
@@ -28,7 +45,7 @@ uv run pytest -q
 | `sql` | 실행한 SQL |
 | `result` | `columns`, `rows`(최대 100), `row_count`, `truncated` |
 | `token` | 답변 조각 `text` |
-| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(적용 기준), `row_count`, `truncated`, `sources`(출처 `provider`·`source_type`·`url`·`collected_from`·`collected_to`·`offers`, 최대 20), `collected_at`(`min`·`max`, UTC), `sources_truncated`. 현재 가격표 뷰만 쓴 답에만 붙는다(이력·사라진 오퍼·0건·되묻기·거절이면 빈 목록과 null) |
+| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(SQL 생성 LLM이 쓴 기준), `conditions`(SQL에서 코드로 뽑은 적용 조건·주의·데이터에 없는 값), `row_count`, `truncated`, `sources`(출처 `provider`·`source_type`·`url`·`collected_from`·`collected_to`·`offers`, 최대 20), `collected_at`(`min`·`max`, UTC), `sources_truncated`. 현재 가격표 뷰만 쓴 답에만 붙는다(이력·사라진 오퍼·0건·되묻기·거절이면 빈 목록과 null) |
 | `done` | `route`, `answer`(전체 답변. 되묻기·거절은 token 없이 여기만) |
 | `error` | `code`, `message`(사용자 문구) |
 
@@ -65,7 +82,7 @@ uv run pytest -q
 ```bash
 docker buildx build --load --build-context schema=collector/src/gpu_collector/sql -t query-agent:dev query-agent   # 저장소 루트에서
 docker run --rm -p 8000:8000 -e OPENAI_API_KEY -e OPENAI_MODEL -e EMBEDDING_MODEL \
-  -e QUERY_DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5435/gpu_erd query-agent:dev
+  -e QUERY_DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5435/gpu_erd_rds_20261201 query-agent:dev
 ```
 
 되돌리기: 앱은 `kubectl -n u1-3 rollout undo deployment/query-agent`. DB는 새로 만든 스키마만 지우면 된다(`DROP SCHEMA agent, agent_internal, query_agent CASCADE`, public·airflow는 그대로).
