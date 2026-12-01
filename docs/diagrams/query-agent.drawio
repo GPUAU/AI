@@ -250,8 +250,8 @@
                 <mxCell id="ing" parent="k8s" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;" value="FE Ingress&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;IP 허용 목록 + 팀 Basic Auth (SSE 버퍼링은 FE nginx에서 끔)&lt;/font&gt;" vertex="1">
                     <mxGeometry height="50" width="350" x="495" y="40" as="geometry"/>
                 </mxCell>
-                <mxCell id="fe" parent="k8s" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;" value="frontend Pod: nginx&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;/static · /api/v1/* → Spring · /agent/* → cost-agent · /query/* → query-agent (신규)&lt;/font&gt;" vertex="1">
-                    <mxGeometry height="55" width="440" x="450" y="120" as="geometry"/>
+                <mxCell id="fe" parent="k8s" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;" value="frontend Pod: nginx&lt;br&gt;&lt;font style=&quot;font-size:10px&quot;&gt;/static · /api/v1/* → Spring · /agent/* → cost-agent · /query/* → query-agent (SSE)&lt;br&gt;Copilot 패널: BE agent-messages 먼저, 범위 밖 되묻기만 /query/로&lt;/font&gt;" vertex="1">
+                    <mxGeometry height="68" width="440" x="450" y="117" as="geometry"/>
                 </mxCell>
                 <mxCell id="qa" parent="k8s" style="swimlane;align=left;spacingLeft=10;startSize=26;fillColor=#e1d5e7;strokeColor=#9673a6;fontStyle=1;" value="query-agent Pod (컨테이너 1개, 신규)" vertex="1">
                     <mxGeometry height="385" width="560" x="420" y="220" as="geometry"/>
