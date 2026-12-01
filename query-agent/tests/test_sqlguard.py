@@ -35,6 +35,10 @@ EVAL = Path(__file__).resolve().parent.parent / "eval/questions.yaml"
     "SELECT contract_type AS ct, avg(effective_usd_gpu_hour) FROM offer_latest GROUP BY ct",
     "SELECT contract_type, min(effective_krw_gpu_hour) FROM offer_latest GROUP BY 1",
     "SELECT avg(effective_usd_gpu_hour) FROM offer_latest WHERE contract_type IN ('spot')",
+    # OR가 있어도 GROUP BY로 나누면 통과, OR와 무관한 고정도 통과
+    "SELECT contract_type, min(effective_usd_gpu_hour) FROM price_history "
+    "WHERE (contract_type = 'on_demand' OR contract_type = 'spot') GROUP BY contract_type",
+    "SELECT avg(effective_usd_gpu_hour) FROM offer_latest WHERE contract_type = 'spot' AND (is_firm OR is_fresh)",
     "SELECT avg(effective_usd_gpu_hour) OVER (PARTITION BY contract_type) FROM offer_latest",
     "SELECT avg(effective_usd_gpu_hour) FROM offer_latest WHERE lower(contract_type) = 'on_demand'",
     "SELECT avg(effective_usd_gpu_hour) FROM offer_latest WHERE 'on_demand' = contract_type",
@@ -110,6 +114,13 @@ def test_allowed(sql):
     ("SELECT avg(effective_usd_gpu_hour) FROM offer_latest WHERE contract_type IN ('on_demand', 'spot')",
      "contract_type_missing"),
     ("SELECT avg(effective_usd_gpu_hour), count(contract_type) FROM offer_latest", "contract_type_missing"),
+    # OR·NOT 아래의 = 'x'는 한 값으로 고정한 게 아니다
+    ("SELECT avg(effective_usd_gpu_hour) FROM offer_latest WHERE contract_type = 'spot' OR contract_type = 'on_demand'",
+     "contract_type_missing"),
+    ("SELECT avg(effective_usd_gpu_hour) FROM offer_latest WHERE model_name = 'H100' OR contract_type IN ('spot')",
+     "contract_type_missing"),
+    ("SELECT avg(effective_usd_gpu_hour) FROM offer_latest WHERE NOT (contract_type = 'spot')",
+     "contract_type_missing"),
     ("SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY effective_usd_gpu_hour) FROM offer_latest",
      "contract_type_missing"),
     ("WITH c AS (SELECT effective_usd_gpu_hour AS usd FROM offer_latest) SELECT avg(usd) FROM c",

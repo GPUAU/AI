@@ -201,9 +201,10 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog):
                                "truncated": found["truncated"]}}
 
     async def save_template(state: QState) -> dict:
-        """새로 만든 템플릿으로 답했으면 pending으로 저장한다(best-effort, 실패해도 답변은 그대로)."""
+        """새로 만든 템플릿으로 답했으면 pending으로 저장한다(best-effort, 실패해도 답변은 그대로).
+        재시도한 턴은 저장하지 않는다. SQL만 다시 만들면 뼈대는 처음 것이라 실행된 SQL과 어긋날 수 있다."""
         template = state.get("template")
-        if (template and template["source"] == "generated" and state.get("result")
+        if (template and template["source"] == "generated" and state.get("result") and not state.get("attempts")
                 and "save_template" in tools.names):
             try:
                 saved = await tools.call("save_template", {
