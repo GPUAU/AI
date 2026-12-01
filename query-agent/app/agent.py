@@ -15,9 +15,11 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
                "row_count": None, "truncated": None, "sources": [], "collected_at": None,
                "sources_truncated": False}
         return
-    answer, route, notes, result, path, prov = None, None, [], None, None, None
+    answer, route, notes, result, path, prov, sql = None, None, [], None, None, None, None
     config = {"configurable": {"thread_id": thread_id}, "metadata": metadata or {}}
-    async for mode, chunk in graph.astream({"input": text}, config, stream_mode=["updates", "custom"]):
+    # 체크포인트는 턴이 끝날 때만 남긴다(finish가 결과를 비운 뒤). 노드마다 남기면 조회 결과가 이력에 남는다
+    async for mode, chunk in graph.astream({"input": text}, config, stream_mode=["updates", "custom"],
+                                           durability="exit"):
         if mode == "custom":
             yield chunk
             continue
@@ -26,6 +28,7 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
             yield {"type": "step", "node": node}
             route = data.get("route", route)
             notes = data.get("notes", notes)
+            sql = data.get("sql", sql)  # make_sql이 만든 것. 체크포인트를 턴 끝에만 남겨 중간 상태를 읽을 수 없다
             if node == "template_search":
                 path = "template" if data.get("template") else "generated"
             if node == "make_template":  # 템플릿이 맞았다가 뷰 누락으로 새로 만든 경우도
@@ -34,7 +37,7 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
                 t = data["template"]
                 yield {"type": "template", "id": t.get("id"), "similarity": t.get("similarity")}
             if node == "validate" and data.get("last_error") is None:
-                yield {"type": "sql", "sql": (await graph.aget_state(config)).values.get("sql")}
+                yield {"type": "sql", "sql": sql}
             if node == "save_template" and data.get("saved_template_id"):
                 yield {"type": "template_saved", "id": data["saved_template_id"]}
             if node == "execute" and data.get("result"):

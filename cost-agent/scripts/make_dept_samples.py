@@ -125,9 +125,15 @@ def draw_doc(d: dict, out: Path) -> None:
     c.setAuthor(f"{d['dept']} (가상 시나리오)")
     y = H - 46
     # 머리글: 로고 · 사업장 | 검토명·날짜
-    logo = ImageReader(str(LOGO))
-    lw, lh = 64, 64 * 252 / 640
-    c.drawImage(logo, M, y - lh + 6, width=lw, height=lh, mask="auto")
+    if LOGO is not None:
+        logo = ImageReader(str(LOGO))
+        lw, lh = 64, 64 * 252 / 640
+        c.drawImage(logo, M, y - lh + 6, width=lw, height=lh, mask="auto")
+    else:  # 로고 없는 세트(정상 시나리오): 실제 회사 로고 대신 글자 표시
+        lw = 64
+        c.setFont("Pretendard-Bold", 10)
+        c.setFillColor(RED)
+        c.drawString(M, y - 8, "GPU 사업")
     c.setFont("Pretendard", 8.5)
     c.setFillColor(MUTED)
     c.drawString(M + lw + 12, y - 8, SITE)

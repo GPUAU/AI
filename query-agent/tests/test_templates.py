@@ -126,6 +126,19 @@ async def test_readonly_server_searches_without_write_tool(settings, cleanup):
         assert (await tools.call("search_templates", {"question": MARK}))["template"] is None
 
 
+async def test_graph_skips_save_after_retry(settings, cleanup):
+    """SQL만 다시 만든 턴은 뼈대가 처음 것이라 실행된 SQL과 어긋날 수 있어 저장하지 않는다."""
+    q = f"{MARK} 재시도한 질문"
+    llm = FakeLLM(router=[route(question=q)], schema=[{"views": ["offer_latest"]}],
+                  template=[{"template_sql": GOOD_SQL.replace("'H100'", ":model")}],
+                  sql=[{"sql": "SELECT pg_sleep(1)", "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["답"])
+    async with connect(build_server(settings, embedder=FakeEmbedder())) as tools:
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        events = [e async for e in ask(graph, "t1", q)]
+    assert any(e["type"] == "retry" for e in events) and events[-1]["answer"] == "답"
+    assert not any(e["type"] == "template_saved" for e in events)
+
+
 async def test_graph_reuses_approved_template_and_saves_new_one(settings, cleanup):
     embedder = FakeEmbedder()
     q = f"{MARK} 미국 H100 온디맨드 최저가"

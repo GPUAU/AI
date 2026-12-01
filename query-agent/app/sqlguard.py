@@ -236,10 +236,24 @@ def is_const(node) -> bool:
     return isinstance(node, ast.A_Const)
 
 
+def nodes_with_branch(node, branched: bool = False):
+    """(노드, OR·NOT 아래인지). OR·NOT 아래의 조건은 반드시 걸리지 않는다."""
+    if isinstance(node, tuple):
+        for item in node:
+            yield from nodes_with_branch(item, branched)
+    elif isinstance(node, ast.Node):
+        yield node, branched
+        if isinstance(node, ast.BoolExpr) and node.boolop != enums.BoolExprType.AND_EXPR:
+            branched = True
+        for name in node.__slots__:
+            yield from nodes_with_branch(getattr(node, name), branched)
+
+
 def fixes_contract_type(stmt: ast.SelectStmt) -> bool:
-    """contract_type을 한 값으로 고르거나(= 'x', IN ('x')), GROUP BY·PARTITION BY로 나누는 곳이 있는가."""
-    for n in nodes(stmt):
-        if isinstance(n, ast.A_Expr) and n.name[-1].sval == "=":
+    """contract_type을 한 값으로 고르거나(= 'x', IN ('x')), GROUP BY·PARTITION BY로 나누는 곳이 있는가.
+    OR·NOT 아래의 = 'x'는 고정이 아니다(contract_type = 'spot' OR contract_type = 'on_demand')."""
+    for n, branched in nodes_with_branch(stmt):
+        if isinstance(n, ast.A_Expr) and not branched and n.name[-1].sval == "=":
             if n.kind == enums.A_Expr_Kind.AEXPR_OP and (
                     (is_contract(n.lexpr) and is_const(n.rexpr)) or (is_contract(n.rexpr) and is_const(n.lexpr))):
                 return True

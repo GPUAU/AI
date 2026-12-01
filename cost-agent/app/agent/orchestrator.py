@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from ..be_client import BackendClient, BackendError, build_request
 from ..benchmarks import GPU_UNIT_PRICE_USD, cost_check, gpu_checks, inhouse_suggestion, missing_suggestion
@@ -734,10 +735,14 @@ class CostAgent(SheetFlow):
     def _pending_findings(s: AgentSession) -> list:
         return [f for f in (s.approval.findings if s.approval else []) if not f.reason]
 
+    def _needs_review_card(self, s: AgentSession) -> bool:
+        """발견 사항이 남았거나, 보고서 표지 기재 정보를 아직 받지 않았으면 승인 전 확인 카드를 띄운다."""
+        return bool(self._pending_findings(s)) or s.report_meta is None
+
     def _step_review(self, s: AgentSession) -> None:
         if not self._review_current(s):
             self._do_review(s)
-        if self._pending_findings(s):
+        if self._needs_review_card(s):
             s.question = self._q_review(s)
             return
         self._go(s, Step.REPORT)
@@ -776,6 +781,12 @@ class CostAgent(SheetFlow):
     REASON_CHIPS = [("strategic", "전략 가격"), ("market_entry", "시장 진입용"), ("customer_agreed", "고객 협의 완료"),
                     ("other", "기타")]
     NOTE_ACK = "참고 확인"
+    # 보고서 표지 기재 정보 (이름, 라벨, 예시). 비우면 보고서에 기입 칸으로 남는다
+    REPORT_FIELDS = [("report_doc_no", "문서번호", "예: 제 2026-123 호"), ("report_dept", "작성부서", "예: 사업기획팀"),
+                     ("report_author", "작성자 (직급 성명)", "예: 매니저 홍길동"),
+                     ("proposer_org", "제안사 (기업·기관명)", "예: ○○클라우드"),
+                     ("proposer_contact", "제안사 담당자 (성명 / 연락처)", "예: 홍길동 / 02-000-0000"),
+                     ("schedule_start", "추진 시작일", "YYYY-MM-DD"), ("schedule_end", "추진 종료일", "YYYY-MM-DD")]
 
     def _q_review(self, s: AgentSession) -> Question:
         """막는 것은 '제안대로 고치기 / 단계로 돌아가 고치기 / 이대로 진행(사유 칩)' 중 하나를 고르고, 참고는 확인만 한다."""
@@ -807,12 +818,17 @@ class CostAgent(SheetFlow):
                     opts.append(Option(value="fix", label="고치기", description=f"'{step_title}' 단계로"))
                 fields.append(FieldSpec(name=f"finding:{f.code}", label=f.message, type="select", value="ack",
                                         options=opts, meta=meta, required=False))
+        prev_meta = s.report_meta or {}
+        fields += [FieldSpec(name=k, label=label, type="text", required=False, value=prev_meta.get(k) or None, hint=hint,
+                             meta={"group": "report"}) for k, label, hint in self.REPORT_FIELDS]
         n_block = sum(1 for f in s.approval.findings if f.kind == "block")
         n_note = len(s.approval.findings) - n_block
         self._board(s, Step.REVIEW, Status.WAITING, f"판정: {s.approval.verdict} · 막는 것 {n_block}개 · 참고 {n_note}개")
         self._log(s, Step.REVIEW, "ask", f"승인 전에 막는 것 {n_block}개는 결정을, 참고 {n_note}개는 확인을 받습니다.")
         text = (f"막는 것 {n_block}개는 고칠지 그대로 진행할지 골라 주세요. 참고 {n_note}개는 보고서에 단서로 들어가요."
-                if n_block else f"참고 {n_note}개는 보고서에 단서로 들어가요. 고칠 것만 골라 주세요.")
+                if n_block else f"참고 {n_note}개는 보고서에 단서로 들어가요. 고칠 것만 골라 주세요." if n_note
+                else "승인 전에 확인할 점은 없어요.")
+        text += " 보고서 표지에 들어갈 작성부서·작성자·제안사·추진 일정을 적어 주세요 (비우면 기입 칸으로 남아요)."
         return Question(id=self._qid(), step=Step.REVIEW,
                         title=f"승인 전 확인 — 막는 것 {n_block}개 · 참고 {n_note}개", text=text,
                         fields=fields, submit_label="결정 완료하고 보고서 만들기")
@@ -825,6 +841,15 @@ class CostAgent(SheetFlow):
 
     def _answer_review(self, s: AgentSession, q: Question, ans: Answer) -> None:
         v = {f.name: ans.values.get(f.name, f.value) for f in q.fields}
+        meta = {k: str(v.get(k) or "").strip() for k, _, _ in self.REPORT_FIELDS}
+        for k in ("schedule_start", "schedule_end"):
+            if meta[k]:
+                try:
+                    datetime.strptime(meta[k], "%Y-%m-%d")
+                except ValueError as exc:
+                    raise AgentError("추진 일정은 YYYY-MM-DD 형식으로 적어 주세요 (예: 2027-01-01).") from exc
+        if meta["schedule_start"] and meta["schedule_end"] and meta["schedule_end"] < meta["schedule_start"]:
+            raise AgentError("추진 종료일이 시작일보다 앞서요.")
         chips = dict(self.REASON_CHIPS)
         by_code = {f.code: f for f in s.approval.findings}
         decided: dict[str, tuple[str, str]] = {}  # code → (decision, reason)
@@ -861,6 +886,7 @@ class CostAgent(SheetFlow):
         if missing:
             raise AgentError(f"막는 항목 {len(missing)}개의 처리 방법을 골라 주세요: " + ", ".join(f.message[:30] for f in missing))
 
+        s.report_meta = meta
         applies = [by_code[c] for c, (d, _) in decided.items() if d == "apply"]
         fixes = [by_code[c] for c, (d, _) in decided.items() if d == "fix"]
         for code, (d, reason) in decided.items():

@@ -1,0 +1,165 @@
+# query-agent 코드 구조와 흐름
+
+2026-12-01 기준 코드(main 2e6c0b9)를 읽고 정리했다. agy와 교차 검토함.
+설계 결정과 근거는 [query-agent-architecture.md](query-agent-architecture.md)에 있다. 여기는 코드가 실제로 어떻게 도는지만 적는다.
+
+## 구성
+
+```
+FE nginx /query/ (Basic Auth)
+   │
+   ▼
+query-agent Pod (replicas 1, uvicorn 워커 1)
+ ┌ 메인 프로세스 ──────────────────────────────────────────────┐
+ │ main.py      FastAPI. POST /v1/messages(SSE), GET /health,  │
+ │              그래프 이벤트 → 화면 이벤트(to_client)          │
+ │ sessions.py  대화 ID 발급, 대화별 Lock, 30분 TTL, 1000개 상한 │
+ │ agent.py     그래프 실행, 노드 결과 → 그래프 이벤트           │
+ │ graph.py     LangGraph 노드 13개, 상태는 InMemorySaver        │
+ │ llm.py       OpenAI. router·schema는 ROUTER_MODEL, 나머지 OPENAI_MODEL │
+ │ tools.py     MCP 클라이언트, Catalog(스키마 설명서, 기동 때 1회) │
+ └──────┬──────────────────────────────────────────────────────┘
+        │ stdio. 환경변수는 허용 목록만(DB 설정, 임베딩용 키)
+ ┌ MCP 자식 프로세스 (mcp_server.py) ─────────────────────────────┐
+ │ 리소스  schema://agent/views, schema://agent/view/{name}       │
+ │ 도구    validate_sql, run_query, lookup_sources,               │
+ │         search_templates, save_template(--readonly면 없음)     │
+ │ 풀 A    db.open_pool: 읽기 전용, search_path=agent, 5초         │
+ │ 풀 B    db.open_template_pool: query_agent·public, 쓰기 가능    │
+ │         (--readonly면 읽기 전용)                               │
+ └──────┬─────────────────────────────────────────────────────────┘
+        ▼
+RDS  agent.* 공개 뷰 4개 / agent_internal.offer_listing / query_agent.sql_template
+```
+
+| 파일 | 역할 |
+| --- | --- |
+| `prompts.py` | 노드별 지시문과 JSON 스키마 |
+| `sqlguard.py` | pglast AST로 SQL 검사. 검증 노드와 `run_query`가 같이 씀 |
+| `db.py` | `run_query`, `lookup_sources`(고정 SQL), 풀 두 개 |
+| `templates.py` | 질문 값 가리기, 임베딩, 템플릿 검색·저장 |
+| `sensitive.py` | 민감 입력 정규식(BE와 같은 규칙) |
+| `errors.py` | 예외 → `{isSuccess, code, message, meta}` |
+| `tracing.py` | LangSmith. 키 있을 때만 |
+| `template_admin.py` | init, views, list, show, approve/reject, reembed, approve-from-eval |
+| `cli.py`, `evaluate.py` | 로컬 대화, 평가 실행 |
+
+공개 뷰: `offer_latest`(지금 가격), `price_history`(이력), `offer_disappeared`(가격표에서 빠짐), `commitment_discount`(약정 할인율).
+
+정해 둔 원칙
+- 도구는 LLM이 고르지 않는다. 엣지가 정하고, 재시도도 코드가 정한다.
+- DB 접속 정보는 MCP 자식에만 있다. 자식에는 LLM 모델·추적 키를 넘기지 않는다.
+- LLM이 보는 테이블은 공개 뷰 4개뿐이다.
+
+## 질문 1건
+
+```
+POST /v1/messages {message, thread_id?}
+ ├ 민감어 → blocked 답만 보내고 끝. 대화를 만들지 않고 원문도 안 남김
+ ├ Threads.get → SSE start{thread_id, expired}
+ └ 같은 대화는 Lock으로 순서대로. 기다리는 동안 15초마다 keepalive
+ ▼
+start_turn → router (LLM)
+              ├ clarify·reject → reply가 답 → finish
+              └ sql: 질문 다시 쓰기, 조건(context) 누적
+ ▼
+template_search ─MCP→ 값 가리기 → 임베딩 → approved 중 유사도 0.85 이상 + key_conditions 같음
+ ▼
+schema   템플릿 맞음: 뷰를 코드로 추출(views_in) / 아니면 LLM이 고름
+ ├ 템플릿 없음 → make_template (LLM, :model 같은 자리표시자 뼈대)
+ ▼
+make_sql (LLM: 뷰 설명 + 예시 + 템플릿 + 이전 오류)
+ ▼
+validate ─MCP→ sqlguard + 고르지 않은 뷰를 썼는지
+ │  실패: 뷰 누락·없는 테이블 → schema로, 나머지 → make_sql로
+ ▼
+execute  ─MCP→ run_query (안에서 다시 검증, LIMIT 101)
+ │  시간 초과·DB 장애 → 안내문 → finish
+ │  schema 오류 → schema로, 나머지 → make_sql로
+ │  (검증·실행 실패 합쳐 3번째 실패면 give_up)
+ ▼
+answer (LLM 스트리밍, 결과 50행까지) → SSE token
+ ▼
+sources ─MCP→ lookup_sources. 현재 가격 뷰만 쓴 답 + 데이터 있을 때만
+ ▼
+save_template ─MCP→ 새로 만든 뼈대면 pending 저장
+ ▼
+finish → SSE metadata{route, path, notes, sources, collected_at} → done
+```
+
+- SSE 순서: `start → step·template·sql·result·token → metadata → done`. 실패는 `error`.
+- 스트림 시작 전 실패는 HTTP 오류, 시작 뒤 실패는 SSE `error`(같은 code·message).
+- 클라이언트가 끊으면 `run_turn`이 그래프를 취소하고 끝난 뒤 Lock을 푼다. DB 쿼리는 statement_timeout에 맡긴다.
+- `finish`는 대화를 최근 20개 메시지로 자르고 result·provenance를 비운다.
+
+## 안전장치
+
+| 층 | 내용 | 위치 |
+| --- | --- | --- |
+| 입력 | 민감어 검사. main과 agent 두 곳, LLM·LangSmith 전에 | `sensitive.py` |
+| SQL 구조 | SELECT 한 문장(`validate_sql`), 뷰 4개와 CTE만, 함수 허용 목록. reg* 형, `(x).f`, CROSS·NATURAL·쉼표 조인, FROM 함수, RECURSIVE, INTO, FOR UPDATE 차단(`check`·`check_select`) | `sqlguard.py` |
+| SQL 의미 | 계약 유형이 섞인 가격 집계면 `contract_type` 고정이나 GROUP BY 필요 | `sqlguard.py:check_contract_type` |
+| DB | 읽기 전용 트랜잭션, search_path=agent, 5초, work_mem 16MB(`open_pool`). 100행 상한(`run_query`) | `db.py` |
+| 프로세스 | 자식 환경변수 허용 목록, UID 10001, 비밀값은 Secret | `tools.py`, `Dockerfile`, `k8s/query-agent.yaml` |
+
+## 템플릿 저장소
+
+- 검색: 질문의 모델·사업자·국가·리전·숫자를 `{model}` 등으로 바꿔 임베딩. `key_conditions`(계약 유형, 통화, 쓴 필터 목록)가 정확히 같아야 한다. 벡터만으로는 온디맨드와 스팟이 안 갈린다.
+- 저장: 실행된 SQL과 뼈대(자리표시자 → NULL) 둘 다 검증 통과해야 저장. 상태는 pending. `sql_hash`(구조 지문 + 조건)로 중복을 막는다.
+- 승인: `template_admin approve|reject`, 또는 평가 통과 문항을 `approve-from-eval`로.
+- 마스킹 어휘(`public.gpu_model`, `public.provider`)는 MCP 프로세스가 처음 한 번 읽고 계속 쓴다.
+
+## 점검에서 나온 문제 (2026-12-01)
+
+agy와 각자 읽고 토론해 합의한 것.
+
+| # | 문제 | 상황 | 위치 | 상태 |
+| --- | --- | --- | --- | --- |
+| 1 | 평가 자동 승인이 틀린 뼈대를 승인할 수 있음 | make_sql 재시도로 통과하면 저장되는 건 처음 뼈대. `approve-from-eval`은 최종 SQL만 본다 | `graph.py:save_template`, `template_admin.py:approve_from_eval` | 고침(P0): 재시도 없는 턴만 저장 |
+| 2 | 계약 유형 검사가 OR에 뚫림 | `contract_type='spot' OR contract_type='on_demand'`도 통과. 보안 문제는 아니고 답이 틀릴 수 있음 | `sqlguard.py:fixes_contract_type` | 고침(P0): OR·NOT 아래 `=`·`IN`은 고정으로 안 봄 |
+| 3 | 조회 결과가 메모리에 남음 | `finish`가 result를 비워도 InMemorySaver는 노드별 체크포인트를 다 갖고 있어 TTL(30분)까지 남는다 | `graph.py:finish` | 고침(P0): `durability="exit"`. 답변 중 끊긴 턴은 남음(수용) |
+| 4 | DB 계정 공용 | `rds-credentials`의 쓰기 가능 계정. 지금은 SELECT만 통과하고 읽기 전용 트랜잭션이라 뚫리진 않음. 읽기 전용 역할로 바꿀 땐 `public.gpu_model`·`provider` GRANT도 필요 | `k8s/query-agent.yaml`, `templates.py:load_vocab` | 운영 요청 필요 |
+| 5 | 0건 결과의 템플릿도 저장 | `has_data`를 안 본다 | `graph.py:save_template` | 보류: 0건이 정답인 질문이 있고 승인 단계에서 걸러짐 |
+| 6 | 출처가 답보다 넓을 수 있음 | 결과에 사업자·모델 열이 없으면 context로 거른다. 확정가 여부·리전은 안 본다 | `graph.py:source_filters`, `db.py:lookup_sources` | 남음 |
+
+경미한 것
+- 응답 시작 전에 끊기면 `active`가 안 줄어 그 대화가 만료되지 않는다(`main.py:messages`에서 get 뒤 제너레이터가 한 번도 안 돌 때).
+- 턴이 중간에 끊기면 답 없는 user 메시지가 대화에 남는다.
+- 마스킹 어휘 캐시라 재시작 전까지 새 모델은 안 가려진다.
+- `JOIN ... ON true`는 CROSS JOIN 차단을 피한다. 뷰가 작고 5초 제한이 있다.
+- 인증·요청 수 제한 없음. ClusterIP라 FE를 거쳐야만 들어온다.
+- 민감어 검사는 정규식이라 돌려 쓰거나 여러 턴에 나눠 쓰면 못 막는다. BE와 같은 규칙의 한계(`sensitive.py`).
+- 대화 1000개 상한은 쉬는 대화만 지운다. 동시에 처리 중인 대화가 많으면 그만큼 넘는다(`sessions.py:get`).
+- 롤링 배포 때 대화가 사라진다. 설계상 알려진 것이고 `start.expired`로 FE에 알린다.
+
+검토했지만 문제 아님
+- LLM 빈 응답 → KeyError: 스트림 시작 뒤라 SSE `error`(INTERNAL_ERROR)로 나간다.
+- 임베딩 모델을 바꾸면 `sql_hash` 충돌: `reembed`가 전부 바꾸므로 중복 방지가 맞다.
+- MCP의 동기 함수 `validate_sql`: pglast 파싱은 ms 단위라 영향 없다.
+
+## 의미 검증 (2026-12-01)
+
+생성한 SQL이 질문에 맞는지는 실행 때 확인하지 않는다. 검증은 안전(sqlguard), 계약 유형 규칙, 고르지 않은 뷰뿐이고 재시도는 오류 때만 돈다. 실행만 되면 틀린 SQL도 답변으로 나간다(평가 q09·q10·q37).
+
+같은 계열의 약점
+- notes(답변의 기준)를 SQL 만든 LLM이 따로 써서 실제 SQL과 어긋나도 모른다.
+- 0건을 의심하지 않는다. 필터 값 오타도 "데이터가 없다"로 답한다.
+- 지금 가격 조건(`listed·is_fresh·is_firm·is_computed`) 누락을 검사하지 않는다.
+- 답변 숫자가 결과에 있는 값인지 코드로 대조하지 않는다.
+- 대화 주제가 바뀌어도 이전 조건(context)이 남을 수 있다.
+- 같은 질문에도 SQL 구조가 실행마다 바뀐다(같은 구조 5~9/28, 평가 문서 "모델 비교").
+- 템플릿에 의도 키가 없어 "최저가"와 "평균가"처럼 비슷한 문장이 잘못 맞을 수 있다(미측정).
+- SSE 결과 표는 100행, 답변은 50행 기준이다(답변이 "일부"라고 밝혀 경미).
+
+agy와 토론해 정한 순서
+
+| 순위 | 할 일 | 지연 |
+| --- | --- | --- |
+| P0 | 위 문제 1·2·3 수정(끝, 커밋 전) | 없음 |
+| P1 | 뼈대를 답변 뒤 최종 SQL로 백그라운드 생성(문제 1도 해소, 평가로 정답률 확인) / AST로 notes 생성 / 지금 가격 조건 누락 경고 / 0건이면 필터 값 존재 확인 | 줄어듦 |
+| P2 | LLM 의미 검증을 템플릿 미적중 턴 전부에. q09·q10·q37을 잡는지와 지연을 재고 결정 | +2~4초 |
+| P3 | 템플릿 의도 키, 주제 전환 평가 문항 | 없음 |
+| 보류 | 답변 숫자 대조(스트리밍과 충돌), 행이 많으면 재생성(목록 질문과 구분 안 됨), 0건 템플릿 저장 금지(0건이 정답인 질문이 있음) | |
+
+- 의미 검증을 "0건·무집계처럼 의심되는 턴만"으로 좁히는 안은 뺐다. q37·q09처럼 조용히 틀리는 건 그런 신호가 없다.
+- 템플릿이 맞은 턴은 승인된 뼈대를 따르므로 의미 검증을 건너뛴다.
