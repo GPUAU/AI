@@ -15,7 +15,7 @@ query-agent Pod (replicas 1, uvicorn 워커 1)
  │              그래프 이벤트 → 화면 이벤트(to_client)          │
  │ sessions.py  대화 ID 발급, 대화별 Lock, 30분 TTL, 1000개 상한 │
  │ agent.py     그래프 실행, 노드 결과 → 그래프 이벤트           │
- │ graph.py     LangGraph 노드 13개, 상태는 InMemorySaver        │
+ │ graph.py     LangGraph 노드 12개, 상태는 InMemorySaver        │
  │ llm.py       OpenAI. router·schema는 ROUTER_MODEL, 나머지 OPENAI_MODEL │
  │ tools.py     MCP 클라이언트, Catalog(스키마 설명서, 기동 때 1회) │
  └──────┬──────────────────────────────────────────────────────┘
@@ -36,6 +36,7 @@ RDS  agent.* 공개 뷰 4개 / agent_internal.offer_listing / query_agent.sql_te
 | --- | --- |
 | `prompts.py` | 노드별 지시문과 JSON 스키마 |
 | `sqlguard.py` | pglast AST로 SQL 검사. 검증 노드와 `run_query`가 같이 씀 |
+| `sqlfacts.py` | SQL의 WHERE·HAVING·INNER JOIN ON 최상위 AND 조건과 GROUP BY로 적용 조건·주의 추출 |
 | `db.py` | `run_query`, `lookup_sources`(고정 SQL), 풀 두 개 |
 | `templates.py` | 질문 값 가리기, 임베딩, 템플릿 검색·저장 |
 | `sensitive.py` | 민감 입력 정규식(BE와 같은 규칙) |
@@ -66,25 +67,28 @@ start_turn → router (LLM)
 template_search ─MCP→ 값 가리기 → 임베딩 → approved 중 유사도 0.85 이상 + key_conditions 같음
  ▼
 schema   템플릿 맞음: 뷰를 코드로 추출(views_in) / 아니면 LLM이 고름
- ├ 템플릿 없음 → make_template (LLM, :model 같은 자리표시자 뼈대)
  ▼
-make_sql (LLM: 뷰 설명 + 예시 + 템플릿 + 이전 오류)
+make_sql (LLM: 뷰 설명 + 예시 + 템플릿(맞았을 때만) + 이전 오류)
  ▼
 validate ─MCP→ sqlguard + 고르지 않은 뷰를 썼는지
  │  실패: 뷰 누락·없는 테이블 → schema로, 나머지 → make_sql로
  ▼
 execute  ─MCP→ run_query (안에서 다시 검증, LIMIT 101)
+ │  0건이면 모델·사업자·국가 값이 데이터에 있는지 확인(1시간 캐시)
+ │    오타로 보이면(h100, H10) 있는 값을 주고 make_sql로 한 번만 / 그냥 없는 값(VR200)은 답변에 넘김
  │  시간 초과·DB 장애 → 안내문 → finish
  │  schema 오류 → schema로, 나머지 → make_sql로
  │  (검증·실행 실패 합쳐 3번째 실패면 give_up)
  ▼
 answer (LLM 스트리밍, 결과 50행까지) → SSE token
+         SQL 조건(코드 확인: sqlfacts)·주의·데이터에 없는 값을 notes보다 우선해 넘김
  ▼
 sources ─MCP→ lookup_sources. 현재 가격 뷰만 쓴 답 + 데이터 있을 때만
  ▼
-save_template ─MCP→ 새로 만든 뼈대면 pending 저장
+save_template  템플릿 없이 답했으면 백그라운드로: 실행된 SQL → LLM 뼈대 → MCP pending 저장
+               (done·대화 Lock을 붙잡지 않음. 임베딩 설정이 없으면 MCP가 템플릿 도구를 안 내놔 건너뜀)
  ▼
-finish → SSE metadata{route, path, notes, sources, collected_at} → done
+finish → SSE metadata{route, path, notes, conditions, sources, collected_at} → done
 ```
 
 - SSE 순서: `start → step·template·sql·result·token → metadata → done`. 실패는 `error`.
@@ -115,7 +119,7 @@ agy와 각자 읽고 토론해 합의한 것.
 
 | # | 문제 | 상황 | 위치 | 상태 |
 | --- | --- | --- | --- | --- |
-| 1 | 평가 자동 승인이 틀린 뼈대를 승인할 수 있음 | make_sql 재시도로 통과하면 저장되는 건 처음 뼈대. `approve-from-eval`은 최종 SQL만 본다 | `graph.py:save_template`, `template_admin.py:approve_from_eval` | 고침(P0): 재시도 없는 턴만 저장 |
+| 1 | 평가 자동 승인이 틀린 뼈대를 승인할 수 있음 | make_sql 재시도로 통과하면 저장되는 건 처음 뼈대. `approve-from-eval`은 최종 SQL만 본다 | `graph.py:save_template`, `template_admin.py:approve_from_eval` | 고침: P0 재시도 턴 미저장 → P1 뼈대를 실행된 SQL로 만들어 원천 해소 |
 | 2 | 계약 유형 검사가 OR에 뚫림 | `contract_type='spot' OR contract_type='on_demand'`도 통과. 보안 문제는 아니고 답이 틀릴 수 있음 | `sqlguard.py:fixes_contract_type` | 고침(P0): OR·NOT 아래 `=`·`IN`은 고정으로 안 봄 |
 | 3 | 조회 결과가 메모리에 남음 | `finish`가 result를 비워도 InMemorySaver는 노드별 체크포인트를 다 갖고 있어 TTL(30분)까지 남는다 | `graph.py:finish` | 고침(P0): `durability="exit"`. 답변 중 끊긴 턴은 남음(수용) |
 | 4 | DB 계정 공용 | `rds-credentials`의 쓰기 가능 계정. 지금은 SELECT만 통과하고 읽기 전용 트랜잭션이라 뚫리진 않음. 읽기 전용 역할로 바꿀 땐 `public.gpu_model`·`provider` GRANT도 필요 | `k8s/query-agent.yaml`, `templates.py:load_vocab` | 운영 요청 필요 |
@@ -155,8 +159,8 @@ agy와 토론해 정한 순서
 
 | 순위 | 할 일 | 지연 |
 | --- | --- | --- |
-| P0 | 위 문제 1·2·3 수정(끝, 커밋 전) | 없음 |
-| P1 | 뼈대를 답변 뒤 최종 SQL로 백그라운드 생성(문제 1도 해소, 평가로 정답률 확인) / AST로 notes 생성 / 지금 가격 조건 누락 경고 / 0건이면 필터 값 존재 확인 | 줄어듦 |
+| P0 | 위 문제 1·2·3 수정(끝, 배포 24cc588) | 없음 |
+| P1 | 뼈대를 답변 뒤 최종 SQL로 백그라운드 생성 / AST로 조건 추출(`sqlfacts`) / 지금 가격 조건 누락 주의 / 0건이면 필터 값 확인(끝, 평가 문서 "P1") | 첫 토큰 −3.7초, 토큰 −31%(템플릿 끔 기준) |
 | P2 | LLM 의미 검증을 템플릿 미적중 턴 전부에. q09·q10·q37을 잡는지와 지연을 재고 결정 | +2~4초 |
 | P3 | 템플릿 의도 키, 주제 전환 평가 문항 | 없음 |
 | 보류 | 답변 숫자 대조(스트리밍과 충돌), 행이 많으면 재생성(목록 질문과 구분 안 됨), 0건 템플릿 저장 금지(0건이 정답인 질문이 있음) | |

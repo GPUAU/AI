@@ -10,7 +10,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from .agent import ask
 from .config import LLMSettings
-from .graph import build_graph
+from .graph import Background, build_graph
 from .llm import OpenAILLM
 from . import tracing
 from .tools import Catalog, connect
@@ -19,7 +19,8 @@ from .tools import Catalog, connect
 async def main(questions: list[str]) -> None:
     llm = OpenAILLM(LLMSettings.from_env())  # .env를 먼저 읽어 MCP 자식에 임베딩 설정을 넘긴다
     async with connect() as tools:
-        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        background = Background()
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools), background)
         thread_id = str(uuid.uuid4())
         for q in questions:
             print(f"\n▶ {q}")
@@ -36,7 +37,10 @@ async def main(questions: list[str]) -> None:
                 elif e["type"] == "template":
                     print(f"  템플릿 적중: id {e['id']} (유사도 {e['similarity']})")
                 elif e["type"] == "answer":
-                    print(f"  경로: {e['route']} | {' → '.join(steps)}\n\n{e['answer']}")
+                    print(f"  경로: {e['route']} | {' → '.join(steps)}\n  조건: {e['conditions']}\n\n{e['answer']}")
+            await background.drain()
+            if background.saved.get(thread_id):
+                print(f"  템플릿 저장(pending): {background.saved.pop(thread_id)}")
 
 
 if __name__ == "__main__":

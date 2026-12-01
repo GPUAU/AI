@@ -8,7 +8,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent import ask
 from app.config import Settings
-from app.graph import DB_DOWN_ANSWER, GIVE_UP_ANSWER, MAX_ATTEMPTS, TIMEOUT_ANSWER, build_graph
+from app.graph import DB_DOWN_ANSWER, GIVE_UP_ANSWER, MAX_ATTEMPTS, TIMEOUT_ANSWER, Background, build_graph
 from app.mcp_server import build_server
 from app.sensitive import BLOCKED_ANSWER
 from app.tools import Catalog, connect
@@ -60,10 +60,12 @@ def route(r="sql", question="미국 H100 온디맨드 최저가", reply=None, **
 
 async def run(settings, llm, *questions):
     async with connect(build_server(settings)) as tools:
-        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        background = Background()
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools), background)
         turns = []
         for q in questions:
             turns.append([e async for e in ask(graph, "t1", q)])
+        await background.drain()  # 답변 뒤 템플릿 저장까지 끝낸다
         state = (await graph.aget_state({"configurable": {"thread_id": "t1"}})).values
         return turns, state
 
@@ -81,14 +83,20 @@ async def test_happy_path(settings):
                   template=[{"template_sql": GOOD_SQL.replace("'H100'", ":model")}],
                   sql=[{"sql": GOOD_SQL, "notes": ["사업자별 최저가"]}], answer=["H100 최저가는 …"])
     (events,), state = await run(settings, llm, "H100 온디맨드 최저가")
-    assert steps(events) == ["start_turn", "router", "template_search", "schema", "make_template", "make_sql",
+    assert steps(events) == ["start_turn", "router", "template_search", "schema", "make_sql",
                              "validate", "execute", "answer", "sources", "save_template", "finish"]
     assert last(events, "result")["row_count"] > 0
     assert last(events, "answer")["sources"] and state["provenance"] is None  # 출처는 답변 뒤에 붙고 상태엔 안 남는다
     assert last(events, "answer")["answer"] == "H100 최저가는 …" and last(events, "answer")["route"] == "sql"
     assert state["result"] is None  # 결과 원본은 대화 상태에 남기지 않는다
     assert [m["role"] for m in state["messages"]] == ["user", "assistant"]
-    assert "템플릿:" in llm.calls[3][1]  # SQL 생성에 템플릿이 들어간다
+    tasks = [c[0] for c in llm.calls]
+    # 뼈대 생성은 SQL 전에 없다(답변 뒤 실행된 SQL로 만든다: test_templates). 임베딩 설정이 없으면 아예 안 부른다
+    assert tasks == ["router", "schema", "sql", "answer"] and "템플릿:" not in llm.calls[2][1]
+    # 답변에는 코드로 뽑은 조건이 들어가고, 지금 가격 조건을 다 걸었으니 주의는 없다
+    conditions = last(events, "answer")["conditions"]
+    assert "계약 유형: on_demand" in conditions and "확정가만" in conditions
+    assert not any(c.startswith("주의") for c in conditions) and "SQL 조건(코드 확인)" in llm.calls[3][1]
 
 
 async def test_result_not_kept_in_checkpoint_history(settings):
@@ -109,6 +117,35 @@ async def test_result_not_kept_in_checkpoint_history(settings):
     assert [m["content"] for m in history[0].values["messages"]] == ["H100 최저가", "첫 답", "다시", "둘째 답"]
 
 
+async def test_unknown_filter_value_regenerates_once(settings):
+    """0건이고 필터 값이 데이터에 없으면(모델명 오타) 있는 값을 주고 한 번 다시 만든다."""
+    typo, fixed = ("SELECT count(*) AS n FROM offer_latest WHERE model_name = 'H10'",
+                   "SELECT count(*) AS n FROM offer_latest WHERE model_name = 'H100'")
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": fixed}],
+                  sql=[{"sql": typo, "notes": []}, {"sql": fixed, "notes": []}], answer=["ok"])
+    (events,), _ = await run(settings, llm, "q")
+    error = last(events, "retry")["error"]
+    assert "필터 값이 데이터에 없습니다: model_name H10" in error and "H100" in error
+    assert last(events, "result")["rows"][0][0] > 0
+
+
+async def test_missing_value_goes_to_answer(settings):
+    """오타가 아니라 그냥 없는 값(수집하지 않는 모델)은 다시 만들지 않고 답변에 넘긴다."""
+    sql = "SELECT count(*) AS n FROM offer_latest WHERE model_name = 'RTX4090'"
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], sql=[{"sql": sql, "notes": []}],
+                  answer=["수집하지 않는 모델입니다"])
+    (events,), _ = await run(settings, llm, "q")
+    assert steps(events).count("make_sql") == 1 and last(events, "answer")["answer"] == "수집하지 않는 모델입니다"
+    assert "데이터에 없는 값: model_name RTX4090" in last(events, "answer")["conditions"]
+
+
+def test_similar_values():
+    from app.graph import similar
+    assert similar("h100", "H100") and similar("H10", "H100") and similar("H100 SXM", "H100")
+    assert not similar("VR200", "B200") and not similar("RTX4090", "H100") and not similar("1", "H100")
+    assert similar("us", "US") and not similar("CHINA", "IN") and not similar("RUSSIA", "US")
+
+
 async def test_invalid_sql_regenerates(settings):
     llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
                   sql=[{"sql": "SELECT pg_sleep(1)", "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
@@ -123,7 +160,7 @@ async def test_unselected_view_goes_back_to_schema(settings):
                   template=[{"template_sql": "a"}, {"template_sql": "b"}],
                   sql=[{"sql": GOOD_SQL, "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
     (events,), _ = await run(settings, llm, "q")
-    assert steps(events).count("schema") == 2 and steps(events).count("make_template") == 2
+    assert steps(events).count("schema") == 2 and steps(events).count("make_sql") == 2
     assert "고르지 않은 뷰" in [c for c in llm.calls if c[0] == "schema"][1][1]
 
 
@@ -146,7 +183,7 @@ async def test_timeout_is_not_retried(settings):
     llm = FakeLLM(router=[route()], schema=[{"views": ["price_history"]}], template=[{"template_sql": "…"}],
                   sql=[{"sql": SLOW_SQL, "notes": []}])
     (events,), _ = await run(settings, llm, "q")
-    assert last(events, "answer")["answer"] == TIMEOUT_ANSWER and "make_sql" == steps(events)[5]
+    assert last(events, "answer")["answer"] == TIMEOUT_ANSWER and "make_sql" == steps(events)[4]
     assert steps(events).count("make_sql") == 1
 
 

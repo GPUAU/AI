@@ -37,8 +37,11 @@ async def call(client, name, args):
 async def test_lists_tools_and_resources(settings):
     async with Client(build_server(settings)) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
+        assert tools == {"validate_sql", "run_query", "lookup_sources"}  # 임베딩 설정이 없으면 템플릿 도구 없음
+    async with Client(build_server(settings, embedder=object())) as client:
+        tools = {t.name for t in (await client.list_tools()).tools}
         assert tools == {"validate_sql", "run_query", "lookup_sources", "search_templates", "save_template"}
-    async with Client(build_server(settings, readonly=True)) as client:
+    async with Client(build_server(settings, readonly=True, embedder=object())) as client:
         assert "save_template" not in {t.name for t in (await client.list_tools()).tools}
         resources = {str(r.uri) for r in (await client.list_resources()).resources}
         assert "schema://agent/views" in resources

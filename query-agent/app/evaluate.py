@@ -32,7 +32,7 @@ from . import llm as llm_mod
 from . import tracing
 from .agent import ask
 from .config import ROOT, LLMSettings
-from .graph import build_graph
+from .graph import Background, build_graph
 from .llm import OpenAILLM
 from .tools import Catalog, connect
 
@@ -180,32 +180,34 @@ async def judge(llm: OpenAILLM, question: str, answer: str, must: list, must_not
 
 # ── 실행 ────────────────────────────────────────────────────────────────
 
-async def run_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str) -> dict:
+async def run_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, background: Background) -> dict:
     acc: dict = {}
     token = llm_mod.usage.set(acc)
     try:
-        return await score_item(item, graph, tools, llm, run_id, acc)
+        return await score_item(item, graph, tools, llm, run_id, acc, background)
     except Exception as e:  # noqa: BLE001 - 한 문항 실패가 전체를 멈추지 않게
         return {"id": item["id"], "error": f"{type(e).__name__}: {e}", "status": "오류"}
     finally:
         llm_mod.usage.reset(token)
 
 
-async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc: dict) -> dict:
+async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc: dict,
+                     background: Background) -> dict:
     turns = [t["question"] for t in item["turns"]] if "turns" in item else [item["question"]]
-    started = time.monotonic()
+    thread_id, elapsed = f"{run_id}-{item['id']}", 0.0
     answers, saved_templates, template_hits = [], [], []
     first_token = None  # 마지막 턴에서 첫 답변 토큰까지(화면 체감 지연)
     for q in turns:
         turn_started, events, first_token = time.monotonic(), [], None
-        async for e in ask(graph, f"{run_id}-{item['id']}", q, metadata={"eval_run": run_id, "eval_id": item["id"]}):
+        async for e in ask(graph, thread_id, q, metadata={"eval_run": run_id, "eval_id": item["id"]}):
             if e["type"] == "token" and first_token is None:
                 first_token = round(time.monotonic() - turn_started, 1)
             events.append(e)
+        elapsed += time.monotonic() - turn_started  # 백그라운드 템플릿 저장은 응답 시간에서 뺀다
         answers.append(next(e["answer"] for e in reversed(events) if e["type"] == "answer"))
-        saved_templates = [e["id"] for e in events if e["type"] == "template_saved"]  # 채점하는 마지막 턴 것만
+        await background.drain()  # 템플릿 저장은 답변 뒤 백그라운드. 끝나야 저장된 ID를 안다
+        saved_templates = background.saved.pop(thread_id, [])  # 채점하는 마지막 턴 것만
         template_hits += [e["id"] for e in events if e["type"] == "template"]
-    elapsed = time.monotonic() - started
 
     final = next(e for e in reversed(events) if e["type"] == "answer")
     sql = next((e["sql"] for e in reversed(events) if e["type"] == "sql"), None)
@@ -257,15 +259,17 @@ async def main(only: set[str] | None, concurrency: int) -> Path:
     judge_llm = OpenAILLM(replace(settings, model=judge_model, router_model=judge_model))
     sem = asyncio.Semaphore(concurrency)
     async with connect() as tools:
-        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        background = Background()
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools), background)
 
         async def one(item):
             async with sem:
-                r = await run_item(item, graph, tools, judge_llm, run_id)
+                r = await run_item(item, graph, tools, judge_llm, run_id, background)
                 print(f"{r['id']} {r['status']:>3} 경로 {r.get('route')}  {r.get('sql_detail', '')}", flush=True)
                 return r
 
         results = await asyncio.gather(*(one(it) for it in items))
+        await background.drain()  # 문항 오류로 남은 저장 작업도 MCP를 닫기 전에 끝낸다
 
     RESULTS.mkdir(parents=True, exist_ok=True)
     base = RESULTS / run_id

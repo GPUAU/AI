@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, field_validator
 from .agent import ask
 from .config import LLMSettings
 from .errors import classify, install_handlers
-from .graph import build_graph
+from .graph import Background, build_graph
 from .llm import OpenAILLM
 from .sensitive import BLOCKED_ANSWER, is_sensitive
 from .sessions import Threads
@@ -34,7 +34,7 @@ from .tools import Catalog, connect
 log = logging.getLogger("query-agent")
 HEARTBEAT_SECONDS = 15  # 프록시가 유휴 연결을 끊지 않게
 STEP_LABELS = {"router": "질문 이해", "template_search": "템플릿 찾기", "schema": "뷰 고르기",
-               "make_template": "SQL 뼈대 만들기", "make_sql": "SQL 만들기", "validate": "SQL 검사",
+               "make_sql": "SQL 만들기", "validate": "SQL 검사",
                "execute": "조회", "answer": "답변 쓰기"}
 
 
@@ -55,7 +55,7 @@ def sse(event: dict) -> str:
 
 
 def to_client(e: dict) -> list[dict]:
-    """그래프 이벤트 → 화면 이벤트. 내부용(retry·template_saved)은 step으로 줄이거나 뺀다."""
+    """그래프 이벤트 → 화면 이벤트. 내부용 retry는 step으로 줄인다."""
     t = e["type"]
     if t == "step":
         return [{"type": "step", "node": e["node"], "label": STEP_LABELS[e["node"]]}] if e["node"] in STEP_LABELS else []
@@ -65,7 +65,7 @@ def to_client(e: dict) -> list[dict]:
         return [e]
     if t == "answer":
         meta = {k: e.get(k) for k in ("route", "path", "row_count", "truncated", "collected_at", "sources_truncated")} | \
-            {"notes": e.get("notes") or [], "sources": e.get("sources") or []}
+            {"notes": e.get("notes") or [], "conditions": e.get("conditions") or [], "sources": e.get("sources") or []}
         return [{"type": "metadata", **meta}, {"type": "done", "route": e["route"], "answer": e["answer"]}]
     return []
 
@@ -75,7 +75,7 @@ HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
 
 def create_app(graph=None, threads: Threads | None = None, tools=None) -> FastAPI:
     """graph·threads를 넘기면 그대로 쓴다(테스트). 없으면 lifespan에서 LLM·MCP 자식 프로세스를 띄워 만든다."""
-    state: dict = {"graph": graph, "threads": threads, "tools": tools}
+    state: dict = {"graph": graph, "threads": threads, "tools": tools, "background": None}
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -84,13 +84,17 @@ def create_app(graph=None, threads: Threads | None = None, tools=None) -> FastAP
                 llm = OpenAILLM(LLMSettings.from_env())  # .env를 먼저 읽고 추적을 켠다(MCP 자식에 임베딩 설정 전달)
                 state["tools"] = await stack.enter_async_context(connect())
                 checkpointer = InMemorySaver()
-                state["graph"] = build_graph(checkpointer, llm, state["tools"], await Catalog.load(state["tools"]))
+                state["background"] = Background(record=False)
+                state["graph"] = build_graph(checkpointer, llm, state["tools"], await Catalog.load(state["tools"]),
+                                             state["background"])
                 state["threads"] = Threads(checkpointer)
             expiry = asyncio.create_task(state["threads"].run_expiry())
             try:
                 yield
             finally:
                 expiry.cancel()
+                if state["background"]:  # MCP 자식을 닫기 전에 남은 템플릿 저장을 기다린다
+                    await state["background"].drain(timeout=10)
 
     if not log.handlers:  # 질의 로그(대화 ID·경로·시간)를 stdout으로. 막힌 질문 원문은 남기지 않는다
         handler = logging.StreamHandler()

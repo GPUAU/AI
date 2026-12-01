@@ -84,7 +84,7 @@ async def test_stream_events_in_order(settings):
     assert [e["label"] for e in events if e["type"] == "step"][:2] == ["질문 이해", "템플릿 찾기"]
     assert events[-1] == {"type": "done", "route": "sql", "answer": "H100 최저가는 …"}
     assert events[-2]["notes"] == ["사업자별 최저가"] and events[-2]["row_count"] > 0
-    assert events[-2]["path"] == "generated"
+    assert events[-2]["path"] == "generated" and "계약 유형: on_demand" in events[-2]["conditions"]
     # 출처·수집 시각은 결과의 사업자와 조건(H100·온디맨드)으로 코드가 붙인다
     sources = events[-2]["sources"]
     assert sources and all(s["url"] for s in sources) and events[-2]["collected_at"]["max"]
