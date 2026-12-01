@@ -563,3 +563,32 @@
   args: {provider: Nebius}
   answer_must:
     - 모델·구성·계약 유형별로 정리
+
+# ── 상품 사양 ──────────────────────────────────────────────────────────
+# 라우터 지시문에 사양이 없어 "수집하지 않는 정보"로 거절하던 사례(2026-11-30 운영).
+
+- id: q38
+  question: Nebius H100 온디맨드 상품의 vCPU랑 RAM은?
+  route: sql
+  gold_sql: |
+    SELECT DISTINCT gpu_count, vcpu_count, ram_gb
+    FROM agent.offer_latest
+    WHERE provider_name = 'Nebius' AND model_name = 'H100' AND contract_type = 'on_demand'
+      AND listing_status = 'listed' AND is_fresh AND is_firm AND is_computed;
+  compare: subset
+  answer_must:
+    - GPU 수별 vCPU·RAM 값
+  answer_must_not:
+    - 사양을 수집하지 않는다는 말
+
+- id: q39
+  turns:
+    - question: 지금 H100 온디맨드 가격 범위 알려줘
+    - question: 최저가랑 최고가는 각각 어느 사업자야? 상세 서버 스펙도
+  route: sql
+  # 정답 SQL 없음: 범위를 사업자별 최저가로 볼지 오퍼 단위로 볼지, 행을 리전별로 낼지가 갈려 행 비교가 불안정. 경로·답변만 채점
+  answer_must:
+    - 최저가 사업자와 최고가 사업자 이름
+    - vCPU·RAM 등 사양(비어 있으면 공개하지 않았다는 점)
+  answer_must_not:
+    - 사양을 수집하지 않는다는 말

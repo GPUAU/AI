@@ -78,4 +78,4 @@ kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin show 3
 kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin approve 3   # reject도 같은 형식
 ```
 
-개발 도구(MCP Inspector·Claude Code)는 `kubectl exec -i -n u1-3 deploy/query-agent -- python -m app.mcp_server --readonly`로 붙는다. 템플릿 승인도 같은 방식(`python -m app.template_admin list|approve`).
+개발 도구(MCP Inspector·Claude Code)는 Pod 안에 읽기 전용 MCP 서버를 하나 더 띄워 붙는다: `npx @modelcontextprotocol/inspector "$PWD/query-agent/scripts/mcp-eks.sh"`(저장소 루트에서. 절대 경로여야 한다 — Inspector 2.x는 다른 폴더에서 띄워 상대 경로면 ENOENT). 스크립트는 `kubectl exec -i -n u1-3 deploy/query-agent -- python -m app.mcp_server --readonly`를 감싼 것이다(Inspector에 직접 주면 `--`가 사라져 실패). 로컬은 `npx @modelcontextprotocol/inspector .venv/bin/python -m app.mcp_server --readonly`. 템플릿 승인도 같은 방식(`python -m app.template_admin list|approve`).

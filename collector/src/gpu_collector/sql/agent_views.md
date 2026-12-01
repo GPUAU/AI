@@ -7,7 +7,7 @@ query-agent가 SQL을 만들 때 읽는 설명서. 뷰 정의는 `agent_views.sq
 
 | 뷰 | 한 행 | 이런 질문에 | 주요 컬럼 | 이어 붙일 키 |
 | --- | --- | --- | --- | --- |
-| `agent.offer_latest` | 오퍼(상품 × 계약 조건) 하나의 최신 가격 | 지금 가격, 최저가 사업자, 가격 분포, 사업자·국가 비교 | provider_name, model_name, country_code, contract_type, effective_usd_gpu_hour, effective_krw_gpu_hour | offer_id, product_id |
+| `agent.offer_latest` | 오퍼(상품 × 계약 조건) 하나의 최신 가격 | 지금 가격, 최저가 사업자, 가격 분포, 사업자·국가 비교, 상품 사양(vCPU·RAM·VRAM 등) | provider_name, model_name, country_code, contract_type, effective_usd_gpu_hour, effective_krw_gpu_hour | offer_id, product_id |
 | `agent.price_history` | 가격 관측 1건 | 지난주·지난달 대비 변동, 추이 | provider_name, model_name, country_code, contract_type, collected_date_kst, effective_usd_gpu_hour | offer_id, product_id |
 | `agent.offer_disappeared` | 최신 가격표에서 빠진 오퍼 | 가격표에서 빠진 상품 | provider_name, model_name, country_code, contract_type, last_seen_date | offer_id |
 | `agent.commitment_discount` | 약정 오퍼 하나와 같은 상품의 온디맨드 비교 | 약정 할인율, 온디맨드 → 장기계약 환산 | provider_name, model_name, country_code, commitment_months, payment_option, discount_rate, discount_status | product_id, commitment_offer_id |
