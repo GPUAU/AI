@@ -91,6 +91,24 @@ async def test_happy_path(settings):
     assert "템플릿:" in llm.calls[3][1]  # SQL 생성에 템플릿이 들어간다
 
 
+async def test_result_not_kept_in_checkpoint_history(settings):
+    """체크포인트는 턴 끝에만 남는다. 노드마다 남기면 finish가 지운 조회 결과가 이력에 남는다."""
+    any_rows = "SELECT provider_name, contract_type FROM offer_latest ORDER BY 1, 2 LIMIT 3"  # 신선도와 무관하게 행이 나옴
+    llm = FakeLLM(router=[route(model="H100")] * 2, schema=[{"views": ["offer_latest"]}] * 2,
+                  template=[{"template_sql": "…"}] * 2, sql=[{"sql": any_rows, "notes": []}] * 2,
+                  answer=["첫 답", "둘째 답"])
+    async with connect(build_server(settings)) as tools:
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        config = {"configurable": {"thread_id": "t1"}}
+        for q in ("H100 최저가", "다시"):
+            events = [e async for e in ask(graph, "t1", q)]
+            assert last(events, "result")["row_count"] > 0
+            assert last(events, "sql")["sql"] == any_rows  # 중간 상태를 안 읽어도 sql 이벤트가 나간다
+        history = [s async for s in graph.aget_state_history(config)]
+    assert history and all(s.values.get("result") is None for s in history)
+    assert [m["content"] for m in history[0].values["messages"]] == ["H100 최저가", "첫 답", "다시", "둘째 답"]
+
+
 async def test_invalid_sql_regenerates(settings):
     llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
                   sql=[{"sql": "SELECT pg_sleep(1)", "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
