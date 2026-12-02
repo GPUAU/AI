@@ -18,7 +18,7 @@ from pglast import ast, enums, parse_sql
 from pglast.parser import ParseError
 from pglast.stream import RawStream
 
-VIEWS = frozenset({"offer_latest", "price_history", "offer_disappeared", "commitment_discount"})
+VIEWS = frozenset({"offer_latest", "price_history", "offer_disappeared", "commitment_discount", "disclosure_status"})
 
 FUNCTIONS = frozenset({
     # 집계

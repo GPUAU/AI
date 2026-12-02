@@ -45,7 +45,7 @@ def build_server(settings: Settings, readonly: bool = False, embedder: Embedder 
             tpool = await stack.enter_async_context(db.open_template_pool(settings, readonly))
             yield AppState(settings, pool, TemplateStore(tpool, embedder, settings.min_similarity))
 
-    mcp = MCPServer("gpu-query", instructions="GPU 가격 DB(agent 스키마 공개 뷰 4개) 조회 도구", lifespan=lifespan)
+    mcp = MCPServer("gpu-query", instructions="GPU 가격 DB(agent 스키마 공개 뷰 5개) 조회 도구", lifespan=lifespan)
 
     @mcp.resource("schema://agent/views", name="agent_views", mime_type="text/markdown",
                   description="agent 스키마 설명서 전체: 뷰 목록, 공통 규칙, 컬럼, 예시")

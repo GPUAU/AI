@@ -257,7 +257,7 @@ LLM은 SQL 텍스트만 만든다. 실행은 `run_query`가 한다. 접속 정�
 | 방어 | 내용 | 상태 |
 | --- | --- | --- |
 | DB 역할 | 읽기 전용 역할(이름 미정): agent 뷰 SELECT만 | 우리 계정은 역할 생성 권한 없음(`rolcreaterole=false`). 나중에 운영에 요청. 그전까지 `u1_3` |
-| SQL 검증 | pglast로 SELECT 한 문장만. AST 전체를 재귀로 검사: CTE·UNION 양쪽·서브쿼리 안의 테이블까지 공개 뷰 4개(`agent.offer_latest`·`price_history`·`offer_disappeared`·`commitment_discount`)만, CTE 안의 INSERT/UPDATE/DELETE, `SELECT INTO`, `FOR UPDATE/SHARE`, FROM 절 함수, `pg_catalog`·`information_schema` 차단. 함수는 허용 목록(속성 표기 `(x).func` 호출, `current_user` 같은 세션 정보, 큰 문자열을 만드는 `lpad`·`format`도 차단). `WITH RECURSIVE`, `CROSS`·`NATURAL`·쉼표 조인, `reg*` 형(형변환·`JSON_VALUE … RETURNING`) 차단. `pg_catalog`는 `search_path`와 상관없이 보이므로 이름으로 막는다. CTE 이름은 정의된 범위 안에서만 인정 | 구현(`app/sqlguard.py`) |
+| SQL 검증 | pglast로 SELECT 한 문장만. AST 전체를 재귀로 검사: CTE·UNION 양쪽·서브쿼리 안의 테이블까지 공개 뷰 5개(`agent.offer_latest`·`price_history`·`offer_disappeared`·`commitment_discount`·`disclosure_status`)만, CTE 안의 INSERT/UPDATE/DELETE, `SELECT INTO`, `FOR UPDATE/SHARE`, FROM 절 함수, `pg_catalog`·`information_schema` 차단. 함수는 허용 목록(속성 표기 `(x).func` 호출, `current_user` 같은 세션 정보, 큰 문자열을 만드는 `lpad`·`format`도 차단). `WITH RECURSIVE`, `CROSS`·`NATURAL`·쉼표 조인, `reg*` 형(형변환·`JSON_VALUE … RETURNING`) 차단. `pg_catalog`는 `search_path`와 상관없이 보이므로 이름으로 막는다. CTE 이름은 정의된 범위 안에서만 인정 | 구현(`app/sqlguard.py`) |
 | 의미 검증 | `contract_type` 컬럼이 있는 뷰(`offer_latest`·`price_history`)를 집계(AVG·MIN·MAX·백분위)할 때 `contract_type`이 WHERE·GROUP BY 어디에도 없으면 차단 후 재생성. `commitment_discount`는 약정만 담아 해당 없음. 가격 컬럼(`*_usd_*`·`*_krw_*`) 집계에만 적용. `contract_type = '…'`·한 값 `IN`·`GROUP BY`(번호·별칭 포함)·`PARTITION BY`가 문장 어딘가에 있어야 통과. CTE별 흐름까지는 안 따진다(LLM 실수 방지용, 보안 경계 아님) | 구현 |
 | 접속 | `run_query` 전용 풀에 `default_transaction_read_only=on`, `search_path=agent`. 템플릿 저장용 풀과 분리 | 구현(`app/db.py`) |
 | 실행 | `BEGIN READ ONLY`, `statement_timeout`, `work_mem` 제한, `SELECT * FROM (q) AS _q LIMIT 101` + `fetchmany(101)`로 잘림 판정. 감싸기 전에 파서로 다시 써서 주석·세미콜론을 없앤다 | 구현 |
@@ -284,6 +284,7 @@ RDS 현황 (2026-11-29 확인)
 | `agent.price_history` | 관측 1건 | 변동·추이 |
 | `agent.offer_disappeared` | 가격표에서 빠진 오퍼 | 사라진 상품. 사업자·모델·계약 조건·마지막 가격을 같이 담아 단독 조회 가능 |
 | `agent.commitment_discount` | 약정 오퍼 1개 | 온디맨드 대비 할인율 |
+| `agent.disclosure_status` | 사업자 × 모델 × 계약 | 공개 상태(견적 문의·비공개·가격표에 없음)와 추적 여부. 12-02 추가([설계](query-agent-disclosure-view-design.md)) |
 | `agent_internal.offer_listing` | 오퍼·대상의 가격표 상태 | 내부용. `run_query`에 노출하지 않는다 |
 
 기준은 BE(Spring) `MarketOfferService`·`MarketOfferRepository`와 맞췄다.
@@ -422,6 +423,7 @@ RDS 현황 (2026-11-29 확인)
 ## 남은 일
 
 - 코드 점검(2026-12-01)에서 나온 문제와 우선순위(P0~P3): [query-agent-code-flow.md](query-agent-code-flow.md) "점검에서 나온 문제"·"의미 검증"
+- 물어보새(우아한형제들) 비교와 수용 순서: [query-agent-askbird-review.md](query-agent-askbird-review.md)
 - 나중에 운영 요청: 읽기 전용 역할
 - 이슈 #26: 확정(2026-11-30). 첫 배포 뒤 RDS에 적용(`template_admin views`). 데이터가 쌓이면 `price_history`·`agent_internal.offer_listing` 인덱스 검토
 - 템플릿 승인 운영 검토: `pending`이 쌓이면 Slack 알림, 평가를 통과한 것만 자동 승인(`approve-from-eval`을 운영 DB에 쓰는 방법). 지금은 사람이 `template_admin`으로 본다

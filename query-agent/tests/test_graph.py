@@ -8,7 +8,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent import ask
 from app.config import Settings
-from app.graph import DB_DOWN_ANSWER, GIVE_UP_ANSWER, MAX_ATTEMPTS, TIMEOUT_ANSWER, Background, build_graph
+from app.graph import (DB_DOWN_ANSWER, GIVE_UP_ANSWER, MAX_ATTEMPTS, TIMEOUT_ANSWER, Background, build_graph,
+                       disclosure_sql)
 from app.mcp_server import build_server
 from app.sensitive import BLOCKED_ANSWER
 from app.tools import Catalog, connect
@@ -137,6 +138,50 @@ async def test_missing_value_goes_to_answer(settings):
     (events,), _ = await run(settings, llm, "q")
     assert steps(events).count("make_sql") == 1 and last(events, "answer")["answer"] == "수집하지 않는 모델입니다"
     assert "데이터에 없는 값: model_name RTX4090" in last(events, "answer")["conditions"]
+
+
+async def test_tracked_model_without_price_gets_disclosure_status(settings):
+    """가격이 없는 추적 모델(VR200)은 "데이터에 없는 값"이 아니라 공개 상태(비공개 등)를 답변에 넘긴다."""
+    sql = ("SELECT provider_name, effective_usd_gpu_hour FROM offer_latest WHERE listing_status = 'listed' AND is_fresh "
+           "AND is_firm AND is_computed AND model_name = 'VR200' AND contract_type = 'on_demand'")
+    llm = FakeLLM(router=[route(model="VR200")], schema=[{"views": ["offer_latest"]}], sql=[{"sql": sql, "notes": []}],
+                  answer=["VR200은 비공개입니다"])
+    (events,), state = await run(settings, llm, "VR200 온디맨드 가격")
+    assert steps(events).count("make_sql") == 1
+    assert not any(c.startswith("데이터에 없는 값") for c in last(events, "answer")["conditions"])
+    user = llm.calls[-1][1]
+    assert "공개 상태(코드 확인)" in user and "VR200" in user.split("공개 상태(코드 확인)")[1]
+    assert state["disclosure"] == []  # 대화 상태에 남기지 않는다
+
+
+async def test_disclosure_view_filtered_to_zero_still_gets_status(settings):
+    """공개 상태 뷰를 status로 걸러 0건이어도 그 모델은 "데이터에 없는 값"이 아니다."""
+    sql = "SELECT provider_name, status FROM disclosure_status WHERE model_name = 'VR200' AND status = 'public'"
+    llm = FakeLLM(router=[route(model="VR200")], schema=[{"views": ["disclosure_status"]}],
+                  sql=[{"sql": sql, "notes": []}], answer=["없습니다"])
+    (events,), _ = await run(settings, llm, "VR200 가격 공개한 곳 있어?")
+    assert not any(c.startswith("데이터에 없는 값") for c in last(events, "answer")["conditions"])
+    assert "not_disclosed" in llm.calls[-1][1]
+
+
+async def test_no_disclosure_for_location_or_history_zero_rows(settings):
+    """국가 조건 0건인데 공개된 사업자가 있으면, 또 이력 뷰 0건이면 공개 상태를 붙이지 않는다."""
+    by_country = ("SELECT provider_name FROM offer_latest WHERE model_name = 'H100' AND contract_type = 'commitment' "
+                  "AND country_code = 'KR'")
+    history = ("SELECT offer_id FROM price_history WHERE model_name = 'H100' AND contract_type = 'commitment' "
+               "AND collected_at > now() + interval '1 day'")
+    for sql in (by_country, history):
+        llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest", "price_history"]}],
+                      sql=[{"sql": sql, "notes": []}], answer=["없음"])
+        await run(settings, llm, "q")
+        assert "공개 상태(코드 확인)" not in llm.calls[-1][1]
+
+
+def test_disclosure_sql():
+    assert disclosure_sql({"country_code": {"US"}}) is None  # 모델·사업자 없이는 찾지 않는다
+    q = disclosure_sql({"model_name": {"VR200"}, "provider_name": {"O'Brien"}, "contract_type": {"on_demand"}})
+    assert "model_name IN ('VR200')" in q and "provider_name IN ('O''Brien')" in q
+    assert "(contract_type IS NULL OR contract_type IN ('on_demand'))" in q and "target_scope" in q
 
 
 def test_similar_values():

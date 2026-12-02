@@ -54,6 +54,8 @@ async def test_schema_resources(settings):
         one = (await client.read_resource("schema://agent/view/commitment_discount")).contents[0].text
         assert "## 공통 규칙" in one and "## agent.commitment_discount" in one
         assert "## agent.offer_latest" not in one
+        status = (await client.read_resource("schema://agent/view/disclosure_status")).contents[0].text
+        assert "## agent.disclosure_status" in status and "not_disclosed" in status
 
 
 async def test_run_query(settings):

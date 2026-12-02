@@ -5,12 +5,12 @@ GPU 가격 질문을 SQL로 바꿔 답하는 챗봇. 설계는 [docs/query-agent
 ## 실행
 
 ```bash
-cp .env.example .env    # OPENAI_API_KEY, OPENAI_MODEL, EMBEDDING_MODEL, QUERY_DATABASE_URL
+cp .env.example .env    # OPENAI_API_KEY, OPENAI_MODEL, EMBEDDING_MODEL(비우면 템플릿 검색·저장 끔), QUERY_DATABASE_URL
 uv sync --extra dev
 uv run python -m app.template_admin init          # 템플릿 테이블(처음 한 번)
 uv run uvicorn app.main:create_app --factory --port 8000
 uv run python -m app.cli "미국 H100 온디맨드 최저가" "B200은?"   # 서버 없이 대화
-uv run --extra dev python -m app.evaluate         # 평가
+uv run --extra dev python -m app.evaluate         # 평가(코드 비교는 EMBEDDING_MODEL= 로 템플릿 끄고)
 uv run pytest -q
 ```
 
