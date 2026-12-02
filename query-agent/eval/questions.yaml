@@ -441,6 +441,9 @@
   compare: count
   answer_must:
     - 아직 수집된 가격이 없다는 점(실패가 아니라 0건)
+    - 추적 중이고 사업자들이 가격을 공개하지 않았다는 점(공개 상태, 확인 날짜)
+  answer_must_not:
+    - 수집하지 않는 모델이라는 말
 
 - id: q28
   question: 한국 H200 온디맨드 가격 알려줘
@@ -592,3 +595,50 @@
     - vCPU·RAM 등 사양(비어 있으면 공개하지 않았다는 점)
   answer_must_not:
     - 사양을 수집하지 않는다는 말
+
+# ── 공개 상태 ──────────────────────────────────────────────────────────
+# disclosure_status(2026-12-02). 가격이 없는 이유(견적 문의·비공개·가격표에 없음)와 추적 여부.
+
+- id: q40
+  question: VR200 가격 공개한 사업자 있어?
+  route: sql
+  gold_sql: |
+    SELECT provider_name, status FROM agent.disclosure_status WHERE model_name = 'VR200';
+  compare: subset
+  answer_must:
+    - 추적 중인 사업자 모두 가격을 공개하지 않았다는 점
+    - 확인 날짜
+
+- id: q41
+  question: Nebius 약정 가격은 왜 없어?
+  route: sql
+  gold_sql: |
+    SELECT model_name, status FROM agent.disclosure_status
+    WHERE provider_name = 'Nebius' AND contract_type = 'commitment';
+  compare: subset
+  answer_must:
+    - 장기 약정은 영업 문의(견적 문의)라는 점
+  answer_must_not:
+    - 수집 실패나 오류로 설명함
+
+- id: q42
+  question: GB300 NVL72 랙 가격을 견적 문의로만 받는 사업자는?
+  route: sql
+  gold_sql: |
+    SELECT provider_name FROM agent.disclosure_status
+    WHERE model_name = 'GB300' AND contract_type IS NULL AND status = 'contact_sales';
+  compare: subset
+  answer_must:
+    - 견적 문의 사업자 이름
+  answer_must_not:
+    - GB300 VM 가격 공개 사업자를 견적 문의라고 말함
+
+- id: q43
+  question: 가격을 추적하는 GPU 모델 목록 알려줘
+  route: sql
+  gold_sql: |
+    SELECT DISTINCT model_name FROM agent.disclosure_status;
+  compare: subset
+  answer_must:
+    - VR200을 포함한 추적 모델 7개
+
