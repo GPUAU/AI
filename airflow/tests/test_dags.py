@@ -1,6 +1,6 @@
 """DAG 구조와 공통 함수 테스트. 이미지 안에서 실행한다(README 참고)."""
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -133,14 +133,41 @@ def test_summary_ok_shows_providers():
     assert text == "✅ 11-24 수집 · 관측 805건(2/2곳) · 원화 환산 805건 · 환율 기준일 11-24\nAWS 175 · Verda 630"
 
 
+def kst(hour, minute):
+    return datetime(2026, 11, 24, hour, minute, tzinfo=common.KST)
+
+
 def test_summary_problems_expand():
-    alerts = [("collection_failed", "AWS", "원천 응답 오류")] * 7
+    alerts = [("collection_failed", "AWS", f"원천 응답 오류 {i}", kst(12, i)) for i in range(7)]
     text = common.summary_text(summary(observations={"AWS": 0, "Verda": 630}, failed_checks={"AWS": 2},
                                        alerts=alerts, fx_date=None))
     lines = text.splitlines()
     assert lines[0].startswith("⚠️") and "환율 기준일 없음" in lines[0]
     assert "관측 없음: AWS" in lines and "실패 점검: AWS 2" in lines
-    assert "알림 7건: collection_failed 7" in lines and lines[-1] == " - 외 2건"
+    assert "알림 7건: collection_failed 7" in lines
+    assert " - 12:00 [AWS] collection_failed: 원천 응답 오류 0" in lines and lines[-1] == " - 외 2건"
+
+
+def test_summary_groups_same_alerts_with_kst_times():
+    reason = "verda_instance_types_api: FetchError: http_503"
+    utc = timezone.utc
+    alerts = [("collection_failed", "Verda", reason, datetime(2026, 12, 1, h, m, tzinfo=utc))
+              for h, m in ((19, 11), (19, 16), (20, 11), (20, 16))]
+    alerts.append(("fx_failed", "환율", "request_failed: SSLError", datetime(2026, 12, 2, 5, 0, 7, tzinfo=utc)))
+    lines = common.summary_text(summary(alerts=alerts)).splitlines()
+    assert lines[-3:] == ["알림 5건: collection_failed 4, fx_failed 1",
+                          f" - 04:11~05:16 4회 [Verda] collection_failed: {reason}",
+                          " - 14:00 [환율] fx_failed: request_failed: SSLError"]
+
+
+def test_summary_alert_groups_edge_cases():
+    long = "x" * 120
+    alerts = [("collection_failed", "AWS", long + "a", kst(9, 5)), ("collection_failed", "AWS", long + "b", kst(9, 5))]
+    alerts += [("collection_failed", f"P{i}", "오류", kst(10, i)) for i in range(4)]
+    alerts += [("collection_failed", "Z", "오류", kst(11, 0)), ("collection_failed", "Z", "오류", kst(11, 1))]
+    lines = common.summary_text(summary(alerts=alerts), max_alerts=5).splitlines()
+    assert f" - 09:05 2회 [AWS] collection_failed: {long}" in lines   # 120자 뒤만 다르면 한 줄, 같은 분
+    assert lines[-1] == " - 외 2건"                                     # 남은 묶음(Z 2건)의 알림 수 합
 
 
 def test_changes_text_none_when_nothing_changed():
