@@ -1,6 +1,6 @@
 # 공개 상태 뷰 설계
 
-2026-12-02. `agent.disclosure_status`. 구현: `agent_views.sql` 6번, 로컬 덤프에만 적용(RDS 미적용). 평가는 [평가 문서](query-agent-evaluation.md) "공개 상태 뷰".
+2026-12-02. `agent.disclosure_status`. 구현: `agent_views.sql` 6번. RDS 적용 2026-12-02(운영 Pod에 새 SQL을 넣어 `template_admin views`, 74행·0.5초). query-agent 코드는 배포 전. 평가는 [평가 문서](query-agent-evaluation.md) "공개 상태 뷰".
 
 ## 왜
 
