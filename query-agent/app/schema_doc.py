@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-VIEWS = ("offer_latest", "price_history", "offer_disappeared", "commitment_discount")
+VIEWS = ("offer_latest", "price_history", "offer_disappeared", "commitment_discount", "disclosure_status")
 
 
 def sections(text: str) -> dict[str, str]:

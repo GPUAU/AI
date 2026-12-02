@@ -56,11 +56,13 @@ class QState(TypedDict, total=False):
     value_checked: bool  # 0건이라 필터 값을 확인하고 한 번 다시 만들었는지
     missing_values: list[str]  # 데이터에 없는 필터 값(다시 만들어도 그대로일 때 답변에 넘김)
     conditions: list[str]  # SQL에서 코드로 뽑은 적용 조건·주의
+    disclosure: list[dict]  # 0건일 때 질문 조건의 공개 상태(견적 문의·비공개 등). 가격이 없는 이유
 
 
 TURN_FIELDS = {"question": None, "route": None, "template": None, "selected_views": [], "schema_retry": False,
                "sql": None, "notes": [], "errors": [], "last_error": None, "attempts": 0, "result": None,
-               "provenance": None, "answer": None, "value_checked": False, "missing_values": [], "conditions": []}
+               "provenance": None, "answer": None, "value_checked": False, "missing_values": [], "conditions": [],
+               "disclosure": []}
 
 # 결과 열 → 출처 조회 조건. 결과에 그 열이 있으면 결과 값을, 없으면 라우터가 뽑은 조건을 쓴다
 SOURCE_COLUMNS = {"providers": (("provider_name", "provider"), "provider"),
@@ -68,6 +70,9 @@ SOURCE_COLUMNS = {"providers": (("provider_name", "provider"), "provider"),
                   "countries": (("country_code", "country"), "country"),
                   "contracts": (("contract_type", "contract"), "contract_type")}
 CURRENT_VIEWS = {"offer_latest", "commitment_discount"}  # 출처 조회가 현재 가격표 기준이라 이 뷰만 쓴 답에만 붙인다
+DISCLOSURE_ROWS = 20  # 답변에 넘기는 공개 상태 행 수
+STATE_VIEWS = {"offer_latest", "commitment_discount", "disclosure_status"}  # 0건에 공개 상태를 붙이는 뷰(지금 상태를 묻는 질문)
+LOCATION_COLUMNS = ("country_code", "region_code")  # 공개 상태 뷰에 없는 조건
 
 
 def source_filters(result: dict, context: dict | None) -> dict:
@@ -93,6 +98,22 @@ def similar(value: str, known: str) -> bool:
     2자 국가 코드는 같을 때만(CHINA가 IN을 품는다고 오타로 보지 않게)."""
     a, b = normalize(value), normalize(known)
     return bool(a) and (a == b or (min(len(a), len(b)) >= 3 and (a in b or b in a)))
+
+
+def quote(values) -> str:
+    return ", ".join("'" + str(v).replace("'", "''") + "'" for v in sorted(map(str, values)))
+
+
+def disclosure_sql(filters: dict) -> str | None:
+    """0건 질문의 모델·사업자·계약 조건으로 공개 상태를 찾는 SQL. 모델·사업자 조건이 없으면 None(전체는 답에 도움이 안 된다)."""
+    where = [f"{col} IN ({quote(filters[col])})" for col in ("model_name", "provider_name") if filters.get(col)]
+    if not where:
+        return None
+    if filters.get("contract_type"):  # 계약 NULL = 모델 단위(랙 수기 확인·등재 확인)라 같이 본다
+        where.append(f"(contract_type IS NULL OR contract_type IN ({quote(filters['contract_type'])}))")
+    return ("SELECT provider_name, model_name, contract_type, status, last_checked_at, status_reason, source_url, "
+            f"target_scope FROM disclosure_status WHERE {' AND '.join(where)} "
+            "ORDER BY model_name, provider_name, contract_type NULLS FIRST")
 
 
 def has_data(result: dict) -> bool:
@@ -161,6 +182,22 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
                 else:
                     absent.append(f"{col} {v}")
         return typos, absent
+
+    async def disclosure(sql: str) -> list[dict]:
+        """0건일 때 가격이 없는 이유(공개 상태). 실패하면 빈 목록.
+        지금 상태를 묻는 뷰만(이력·사라진 오퍼 0건은 공개 상태와 무관). 공개 상태 뷰를 status로 걸러 0건이 된 경우도 부른다.
+        공개(public) 행은 넘기지 않는다. 국가·리전 조건이 있는데 공개 행이 있으면 0건의 원인은 위치라 아무것도 넘기지 않는다."""
+        facts = extract(sql)
+        query = disclosure_sql(facts.filters) if facts.views & STATE_VIEWS else None
+        if not query:
+            return []
+        r = await tools.call("run_query", {"sql": query})
+        if not r.get("ok"):
+            return []
+        rows = [dict(zip(r["columns"], row)) for row in r["rows"]]
+        if any(c in facts.filters for c in LOCATION_COLUMNS) and any(row["status"] == "public" for row in rows):
+            return []
+        return [row for row in rows if row["status"] != "public"][:DISCLOSURE_ROWS]
     async def start_turn(state: QState) -> dict:
         messages = [*state.get("messages", []), {"role": "user", "content": state["input"]}]
         return {**TURN_FIELDS, "messages": messages}
@@ -248,8 +285,11 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
             if typos and not state.get("value_checked") and state.get("attempts", 0) + 1 < MAX_ATTEMPTS:
                 return {**failed(state, "필터 값이 데이터에 없습니다: " + "; ".join(typos), retry_schema=False),
                         "value_checked": True}
-            return {"result": r, "last_error": None,
-                    "missing_values": [*absent, *(t.split(" (")[0] for t in typos)]}
+            status = await disclosure(state["sql"])
+            # 공개 상태가 있는 모델·사업자는 "데이터에 없는 값"이 아니라 추적 중인데 가격이 없는 것(VR200 비공개 등)
+            tracked = {f"{col} {row[col]}" for row in status for col in ("model_name", "provider_name")}
+            return {"result": r, "last_error": None, "disclosure": status,
+                    "missing_values": [m for m in [*absent, *(t.split(" (")[0] for t in typos)] if m not in tracked]}
         kind = r["error"]["type"]
         if kind == "timeout":  # 재생성해도 같다. 조건을 좁혀 달라고 안내
             return {"answer": TIMEOUT_ANSWER, "last_error": None}
@@ -268,6 +308,8 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
                 f"SQL 조건(코드 확인): {json.dumps(conditions, ensure_ascii=False)}\n"
                 f"기준(notes): {json.dumps(state.get('notes', []), ensure_ascii=False)}\n"
                 f"조회 결과: {json.dumps(payload, ensure_ascii=False, default=str)}")
+        if state.get("disclosure"):
+            user += f"\n공개 상태(코드 확인): {json.dumps(state['disclosure'], ensure_ascii=False, default=str)}"
         if not hasattr(llm, "stream"):
             return {"answer": await llm.text("answer", P.ANSWER_SYSTEM, user), "conditions": conditions}
         write, parts = get_stream_writer(), []
@@ -316,7 +358,7 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
     async def finish(state: QState) -> dict:
         # 쿼리 결과 원본은 대화 상태에 남기지 않는다
         messages = [*state["messages"], {"role": "assistant", "content": state.get("answer") or ""}]
-        return {"messages": messages[-20:], "result": None, "provenance": None}
+        return {"messages": messages[-20:], "result": None, "provenance": None, "disclosure": []}
 
     def after_router(state: QState) -> Literal["template_search", "finish"]:
         return "template_search" if state["route"] == "sql" else "finish"

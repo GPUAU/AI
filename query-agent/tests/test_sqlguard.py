@@ -27,6 +27,8 @@ EVAL = Path(__file__).resolve().parent.parent / "eval/questions.yaml"
     "WITH c AS (SELECT * FROM offer_latest WHERE contract_type = 'spot') SELECT min(effective_usd_gpu_hour) FROM c",
     "SELECT contract_type, avg(effective_usd_gpu_hour) FROM offer_latest GROUP BY 1",
     "SELECT avg(discount_rate) FROM commitment_discount",
+    "SELECT status, count(*) FROM disclosure_status GROUP BY status",
+    "SELECT provider_name, status FROM agent.disclosure_status WHERE model_name = 'VR200' AND contract_type IS NULL",
     "SELECT model_name, count(*) FROM offer_latest GROUP BY 1",
     "SELECT max(collected_at), min(collected_date_kst) FROM price_history",  # 가격이 아닌 집계
     "SELECT max(last_seen_date) FROM offer_disappeared",
@@ -149,7 +151,7 @@ def test_gold_sql_passes():
     # 평가 데이터셋의 정답 SQL은 모두 통과해야 한다(규칙이 정상 질문을 막지 않는지)
     items = [it for it in yaml.safe_load(EVAL.read_text(encoding="utf-8")) if it.get("gold_sql")]
     failed = {it["id"]: validate_sql(it["gold_sql"]).message for it in items if not validate_sql(it["gold_sql"]).ok}
-    assert len(items) == 25 and not failed  # sql 24 + q33(거절 대신 뷰로 답할 때)
+    assert len(items) == 29 and not failed  # sql 28 + q33(거절 대신 뷰로 답할 때)
 
 
 def test_views_in_template_with_placeholders():
