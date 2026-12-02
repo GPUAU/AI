@@ -181,7 +181,7 @@ SUMMARY_SQL = {
                         (SELECT min(p2.provider_name) FROM collection_target t2
                          JOIN provider p2 ON p2.provider_id = t2.provider_id WHERE t2.source_id = a.source_id),
                         CASE WHEN ds.source_type = 'fx_source' THEN '환율' END, ds.source_name, '-'),
-               coalesce(a.reason, '')
+               coalesce(a.reason, ''), a.detected_at
         FROM collection_alert a
         LEFT JOIN collection_target t ON t.target_id = a.target_id
         LEFT JOIN provider pr ON pr.provider_id = t.provider_id
@@ -227,13 +227,33 @@ def summary_text(s, max_alerts=5):
         lines.append("실패 점검: " + ", ".join(f"{name} {count}" for name, count in failed.items()))
     if alerts:
         counts = {}
-        for kind, _, _ in alerts:
+        for kind, *_ in alerts:
             counts[kind] = counts.get(kind, 0) + 1
         lines.append(f"알림 {len(alerts)}건: " + ", ".join(f"{k} {v}" for k, v in counts.items()))
-        lines += [f" - [{who}] {kind}: {reason[:120]}" for kind, who, reason in alerts[:max_alerts]]
-        if len(alerts) > max_alerts:
-            lines.append(f" - 외 {len(alerts) - max_alerts}건")
+        groups = alert_groups(alerts)
+        lines += [f" - {alert_when(times)} [{who}] {kind}: {reason}"
+                  for (kind, who, reason), times in groups[:max_alerts]]
+        rest = sum(len(times) for _, times in groups[max_alerts:])
+        if rest:
+            lines.append(f" - 외 {rest}건")
     return "\n".join(lines)
+
+
+def alert_groups(alerts):
+    """같은 (종류, 사업자, 사유) 알림을 처음 나온 순서대로 묶는다. 사유는 표시하는 120자까지로 비교한다.
+    반환: [(키, [발생 시각…])]."""
+    groups = {}
+    for kind, who, reason, at in alerts:
+        groups.setdefault((kind, who, reason[:120]), []).append(at)
+    return list(groups.items())
+
+
+def alert_when(times):
+    """발생 시각(KST). 한 번이면 14:00, 여러 번이면 04:11~05:16 4회(같은 분이면 04:11 2회)."""
+    first, last = (pendulum.instance(at).in_timezone(KST).strftime("%H:%M") for at in (min(times), max(times)))
+    if len(times) == 1:
+        return first
+    return f"{first if first == last else f'{first}~{last}'} {len(times)}회"
 
 
 # 가격 변동 ---------------------------------------------------------------------------------
