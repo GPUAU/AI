@@ -1,5 +1,6 @@
 -- 조회용 View (이슈 #26, 2026-11-30 확정). query-agent의 run_query와 대시보드가 원본 테이블 대신 읽는다.
 -- 기준은 BE MarketOfferService·MarketOfferRepository와 맞춘다. 로컬(RDS 11-29 덤프)에서 평가 38문항으로 검증했다.
+-- 2026-12-02: 공개 상태(disclosure_status) 추가. 가격 뷰 4개는 그대로.
 -- 적용: kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin views (한 트랜잭션)
 -- 되돌리기: DROP SCHEMA agent, agent_internal CASCADE (public 원본 테이블은 건드리지 않는다)
 
@@ -9,7 +10,7 @@ CREATE SCHEMA IF NOT EXISTS agent_internal;
 
 -- 컬럼이 바뀌어도 적용되게 지우고 다시 만든다(CREATE OR REPLACE는 컬럼을 중간에 넣지 못함).
 -- 읽기 전용 역할을 받으면 맨 끝에 GRANT를 추가한다(지우고 다시 만들면 권한도 사라진다).
-DROP VIEW IF EXISTS agent.commitment_discount, agent.price_history,
+DROP VIEW IF EXISTS agent.disclosure_status, agent.commitment_discount, agent.price_history,
   agent.offer_disappeared, agent.offer_latest, agent_internal.offer_listing;
 
 -- 0. 오퍼의 가격표 상태 (오퍼·대상당 1행, 내부용)
@@ -229,3 +230,71 @@ CROSS JOIN LATERAL (
     ELSE 'ok'
   END AS status
 ) st;
+
+-- 6. 공개 상태 (사업자 × 모델 × 계약당 1행). 가격이 없는 이유(견적 문의·비공개·가격표에 없음)와 추적 여부.
+-- 설계: docs/query-agent-disclosure-view-design.md. 추적 대상(collection_target)이 있는 조합만 나온다.
+-- 계약: reservations·reserved_instances·savings_plans는 commitment로 묶는다. NULL = 모델 단위(랙 수기 확인·등재 확인).
+-- 현재 대상 = 일일·시간별·수기 확인(manual-status) 점검이 있는 대상. 과거 이력·사양 대상은 옛 상태가 섞여 뺀다.
+-- 대상마다 마지막 완료 점검(success·not_found, 수집 실패 제외)을 고르고, 한 조합에 대상이 여럿이면
+-- 공개 상태가 확인된 점검(success)을 not_found보다 우선한다(매일 등재 확인의 not_found가 월 1회 수기 확인을 덮지 않게).
+CREATE VIEW agent.disclosure_status AS
+WITH tgt AS (
+  SELECT t.target_id, t.scope_description, p.provider_name, g.model_name,
+         CASE WHEN t.contract_filter IN ('reservations', 'reserved_instances', 'savings_plans', 'commitment') THEN 'commitment'
+              ELSE t.contract_filter END AS contract_type
+  FROM public.collection_target t
+  JOIN public.provider p  ON p.provider_id = t.provider_id
+  JOIN public.gpu_model g ON g.gpu_model_id = t.gpu_model_id
+  WHERE t.enabled
+    AND EXISTS (SELECT 1 FROM public.collection_check c
+                WHERE c.target_id = t.target_id AND c.deduplication_key ~ '^(daily|hourly|manual-status):')
+),
+per_target AS (
+  SELECT DISTINCT ON (tg.target_id) tg.target_id, tg.scope_description, tg.provider_name, tg.model_name, tg.contract_type,
+         c.check_id, c.disclosure_status, c.processing_status, c.checked_at, c.reason
+  FROM tgt tg JOIN public.collection_check c ON c.target_id = tg.target_id
+  WHERE c.check_scope = 'target' AND c.scope_completed AND c.processing_status IN ('success', 'not_found')
+    AND c.deduplication_key ~ '^(daily|hourly|manual-status):'
+  ORDER BY tg.target_id, c.checked_at DESC, c.check_id DESC
+),
+last_check AS (
+  SELECT DISTINCT ON (provider_name, model_name, contract_type) *
+  FROM per_target
+  ORDER BY provider_name, model_name, contract_type, (processing_status = 'success') DESC, checked_at DESC, check_id DESC
+),
+evidence AS (
+  SELECT DISTINCT ON (e.check_id) e.check_id, e.source_url
+  FROM public.source_evidence e JOIN last_check l ON l.check_id = e.check_id
+  ORDER BY e.check_id, (e.evidence_role = 'official') DESC, e.primary_verified DESC NULLS LAST, e.source_url
+),
+combo AS (SELECT DISTINCT provider_name, model_name, contract_type FROM tgt),
+offers AS (
+  SELECT provider_name, model_name, contract_type,
+         -- 추정가는 환산 상태가 assumption이라 is_computed를 요구하지 않는다. 가격이 비면 뺀다
+         count(*) FILTER (WHERE listing_status = 'listed' AND is_fresh AND effective_usd_gpu_hour IS NOT NULL
+                            AND (is_computed OR NOT is_firm)) AS listed,
+         count(*) FILTER (WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed) AS firm,
+         count(*) FILTER (WHERE listing_status = 'listed' AND NOT is_fresh) AS stale
+  FROM agent.offer_latest GROUP BY provider_name, model_name, contract_type
+)
+SELECT
+  c.provider_name, c.model_name, c.contract_type,
+  CASE WHEN o.firm > 0 THEN 'public'
+       WHEN o.listed > 0 THEN 'estimate_only'
+       WHEN l.disclosure_status IN ('contact_sales', 'not_disclosed', 'login_required') THEN l.disclosure_status
+       WHEN o.stale > 0 THEN 'stale'
+       WHEN l.processing_status = 'not_found' THEN 'not_listed'
+       WHEN l.disclosure_status = 'public' THEN 'public_not_collected'
+       ELSE 'unknown' END AS status,
+  coalesce(o.listed, 0) AS listed_offers,
+  coalesce(o.firm, 0)   AS firm_offers,
+  l.checked_at          AS last_checked_at,
+  l.reason              AS status_reason,
+  ev.source_url,
+  l.scope_description   AS target_scope
+FROM combo c
+LEFT JOIN last_check l ON l.provider_name = c.provider_name AND l.model_name = c.model_name
+                      AND l.contract_type IS NOT DISTINCT FROM c.contract_type
+LEFT JOIN evidence ev  ON ev.check_id = l.check_id
+LEFT JOIN offers o     ON o.provider_name = c.provider_name AND o.model_name = c.model_name
+                      AND o.contract_type IS NOT DISTINCT FROM c.contract_type;
