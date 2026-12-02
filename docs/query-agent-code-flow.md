@@ -1,6 +1,6 @@
 # query-agent 코드 구조와 흐름
 
-2026-12-01 기준 코드(main 2e6c0b9)를 읽고 정리했다. agy와 교차 검토함.
+2026-12-01 코드(main 2e6c0b9)를 읽고 정리했고, 2026-12-02 배포(b7e2675)까지 고쳐 반영했다. agy와 교차 검토함.
 설계 결정과 근거는 [query-agent-architecture.md](query-agent-architecture.md)에 있다. 여기는 코드가 실제로 어떻게 도는지만 적는다.
 
 ## 구성
@@ -45,7 +45,7 @@ RDS  agent.* 공개 뷰 4개 / agent_internal.offer_listing / query_agent.sql_te
 | `template_admin.py` | init, views, list, show, approve/reject, reembed, approve-from-eval |
 | `cli.py`, `evaluate.py` | 로컬 대화, 평가 실행 |
 
-공개 뷰: `offer_latest`(지금 가격), `price_history`(이력), `offer_disappeared`(가격표에서 빠짐), `commitment_discount`(약정 할인율).
+데이터는 수집 DB `public` 테이블 17개(사업자 7·모델 7·상품 304·오퍼 1,610·관측 약 6.5만, 2023-07~, 12-01 덤프 기준)이고, LLM에는 `agent` 스키마의 뷰 4개만 연다(공개 뷰): `offer_latest`(지금 가격), `price_history`(이력), `offer_disappeared`(가격표에서 빠짐), `commitment_discount`(약정 할인율).
 
 정해 둔 원칙
 - 도구는 LLM이 고르지 않는다. 엣지가 정하고, 재시도도 코드가 정한다.
@@ -108,8 +108,12 @@ finish → SSE metadata{route, path, notes, conditions, sources, collected_at} �
 
 ## 템플릿 저장소
 
+켜고 끄는 건 `EMBEDDING_MODEL` 하나다. 있으면 MCP가 `search_templates`·`save_template`을 내놓고 검색·저장을 한다. 비우면 두 도구가 없어 모든 질문이 미적중 경로로 가고 저장도, 뼈대 생성 LLM도 없다. 운영(`k8s/query-agent.yaml`)과 로컬 `.env`는 켬, 평가는 끔([평가 문서](query-agent-evaluation.md) "템플릿 켬·끔").
+
 - 검색: 질문의 모델·사업자·국가·리전·숫자를 `{model}` 등으로 바꿔 임베딩. `key_conditions`(계약 유형, 통화, 쓴 필터 목록)가 정확히 같아야 한다. 벡터만으로는 온디맨드와 스팟이 안 갈린다.
 - 저장: 실행된 SQL과 뼈대(자리표시자 → NULL) 둘 다 검증 통과해야 저장. 상태는 pending. `sql_hash`(구조 지문 + 조건)로 중복을 막는다.
+- 생성: 템플릿 없이 답한 턴에서, 답변이 끝난 뒤 백그라운드로 실행된 SQL의 값을 LLM이 자리표시자로 바꾼다(아래 "흐름 변경").
+  적중한 턴, 결과가 없는 턴(실패·포기·시간 초과), 되묻기·거절, 임베딩 설정이 없을 때는 만들지 않는다.
 - 승인: `template_admin approve|reject`, 또는 평가 통과 문항을 `approve-from-eval`로.
 - 마스킹 어휘(`public.gpu_model`, `public.provider`)는 MCP 프로세스가 처음 한 번 읽고 계속 쓴다.
 
@@ -167,3 +171,60 @@ agy와 토론해 정한 순서
 
 - 의미 검증을 "0건·무집계처럼 의심되는 턴만"으로 좁히는 안은 뺐다. q37·q09처럼 조용히 틀리는 건 그런 신호가 없다.
 - 템플릿이 맞은 턴은 승인된 뼈대를 따르므로 의미 검증을 건너뛴다.
+
+## 흐름 변경
+
+### 배포된 것 (P0 24cc588, P1 b7e2675)
+
+```
+이전  router → template_search → schema → (미적중) make_template → make_sql → validate → execute
+      → answer → sources → save_template(그래프 안) → finish
+
+지금  router → template_search → schema → make_sql → validate → execute
+      │                                                 └ 0건: 필터 값이 오타로 보이면 make_sql로 한 번
+      → answer(코드로 뽑은 조건 사용) → sources → save_template → finish → done
+                                               └ 백그라운드: 실행된 SQL → 뼈대 → pending 저장
+```
+
+| 변경 | 내용 |
+| --- | --- |
+| `make_template` 노드 삭제 | 미적중이면 SQL 전에 뼈대를 만들지 않는다. LLM 호출 5 → 4회, 첫 토큰 −3.7초 |
+| 뼈대 생성 위치 | 답변 뒤 백그라운드에서 실행된 SQL로. 뼈대와 실행 SQL이 어긋나지 않는다 |
+| 조건 추출 | `sqlfacts.py`가 SQL에서 조건·주의를 뽑아 답변 기준으로. `metadata.conditions` |
+| 0건 분기 | 필터 값이 데이터에 없고 오타로 보일 때만 SQL을 한 번 다시 만든다 |
+| 체크포인트 | 턴 끝에만 저장(`durability="exit"`). 조회 결과가 대화 메모리에 안 남는다 |
+| 검증 | OR·NOT 아래 `contract_type = …`는 한 값 고정으로 안 본다 |
+| 템플릿 도구 | 임베딩 설정이 없으면 MCP가 검색·저장 도구를 내놓지 않는다 |
+
+아키텍처(FastAPI → LangGraph → MCP stdio 자식 → RDS 뷰 4개)와 고정 그래프 방식은 그대로다.
+
+### make_template을 뺀 이유
+
+템플릿은 계속 만든다. 만드는 시점과 재료만 바뀌었다.
+
+| | 이전 | 지금 |
+| --- | --- | --- |
+| 시점 | SQL 생성 전, 그래프 안 | 답변 뒤, 백그라운드 |
+| 재료 | 질문 + 뷰 설명 + 예시로 뼈대를 새로 씀 | 질문 + 실제로 실행된 SQL에서 값만 비움 |
+| SQL 생성 | 뼈대를 받아 값을 채움 | 뼈대 없이 바로 씀(적중하면 승인 템플릿을 받음) |
+| 저장 내용 | 처음 뼈대(재시도하면 실행 SQL과 다를 수 있음) | 실행된 SQL과 같은 구조 |
+
+- 이전에는 미적중 질문마다 LLM이 뼈대 → SQL로 두 번 썼다. 뼈대가 정답에 도움이 된다고 봤지만, 평가에서 빼도 SQL 정답률은 그대로였다(20·21 → 20·22/24). 토큰 −31%, 첫 토큰 −3.7초(템플릿 끔 기준).
+- 이전 방식은 SQL을 재시도해 통과하면 처음 뼈대가 저장돼, 평가 자동 승인이 틀린 뼈대를 승인할 수 있었다(P0에서 재시도 턴 저장 금지로 막음). 지금은 뼈대를 실행된 SQL에서 만드니 이 문제가 없다.
+- 템플릿 켠 운영에서는 뼈대 생성 LLM 1회가 그대로 든다. 응답 시간 밖으로 옮겼을 뿐이다.
+- 실패하면 로그만 남고 답변에는 영향이 없다. 종료 때 10초까지 기다린다.
+
+### 계획된 것 ([물어보새 비교](query-agent-askbird-review.md) 순서)
+
+| 순서 | 항목 | 흐름 영향 |
+| --- | --- | --- |
+| 1 | 계측: 검색 지표, MLflow 평가 기록 | 런타임 그대로. `schema` 뒤 뷰 선택 이벤트 추가, `evaluate.py`가 MLflow에 기록. MLflow 서버는 스팟 MLOps 때 |
+| 2 | P2 의미 검증 | `execute` 뒤·`answer` 앞에 `judge`(LLM) 노드. 미달 1회면 `make_sql`로, 그래도 미달이면 주의 문구를 붙여 답변. 템플릿 미적중 턴만, +2~4초 |
+| 3 | DB 값 enum + 의도 키 | 라우터 출력 형식 변경. 템플릿 비교 조건에 의도 추가 |
+| 3 | 직전 턴 조건 | 라우터 입력에 직전 턴 conditions·views 필드 |
+| 3 | 용어집, 적중 시 프롬프트 축소, 되묻기 예시 | 프롬프트·설명서만 |
+| 4 | LangSmith 기록 보강 | `finish`에서 실행 기록에 route·retries 등. 주간 추출은 그래프 밖 |
+| 5 | 유사 템플릿 참고 예시 | `template_search` 결과 0.7~0.85를 참고로 SQL 생성에 |
+| 6 | 👍/👎 피드백 | 새 API·FE 버튼, 템플릿 승인 후보로 |
+
+하지 않기로 한 것: ReAct 전환(출처가 늘면 지금 그래프를 도구 하나로 감싼 혼합형), 응답 캐시, 키·리전 분산, 기능 체인 확장.

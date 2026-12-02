@@ -422,6 +422,7 @@ RDS 현황 (2026-11-29 확인)
 ## 남은 일
 
 - 코드 점검(2026-12-01)에서 나온 문제와 우선순위(P0~P3): [query-agent-code-flow.md](query-agent-code-flow.md) "점검에서 나온 문제"·"의미 검증"
+- 물어보새(우아한형제들) 비교와 수용 순서: [query-agent-askbird-review.md](query-agent-askbird-review.md)
 - 나중에 운영 요청: 읽기 전용 역할
 - 이슈 #26: 확정(2026-11-30). 첫 배포 뒤 RDS에 적용(`template_admin views`). 데이터가 쌓이면 `price_history`·`agent_internal.offer_listing` 인덱스 검토
 - 템플릿 승인 운영 검토: `pending`이 쌓이면 Slack 알림, 평가를 통과한 것만 자동 승인(`approve-from-eval`을 운영 DB에 쓰는 방법). 지금은 사람이 `template_admin`으로 본다
