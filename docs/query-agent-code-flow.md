@@ -29,7 +29,7 @@ query-agent Pod (replicas 1, uvicorn 워커 1)
  │         (--readonly면 읽기 전용)                               │
  └──────┬─────────────────────────────────────────────────────────┘
         ▼
-RDS  agent.* 공개 뷰 4개 / agent_internal.offer_listing / query_agent.sql_template
+RDS  agent.* 공개 뷰 5개 / agent_internal.offer_listing / query_agent.sql_template
 ```
 
 | 파일 | 역할 |
@@ -45,12 +45,12 @@ RDS  agent.* 공개 뷰 4개 / agent_internal.offer_listing / query_agent.sql_te
 | `template_admin.py` | init, views, list, show, approve/reject, reembed, approve-from-eval |
 | `cli.py`, `evaluate.py` | 로컬 대화, 평가 실행 |
 
-데이터는 수집 DB `public` 테이블 17개(사업자 7·모델 7·상품 304·오퍼 1,610·관측 약 6.5만, 2023-07~, 12-01 덤프 기준)이고, LLM에는 `agent` 스키마의 뷰 4개만 연다(공개 뷰): `offer_latest`(지금 가격), `price_history`(이력), `offer_disappeared`(가격표에서 빠짐), `commitment_discount`(약정 할인율).
+데이터는 수집 DB `public` 테이블 17개(사업자 7·모델 7·상품 304·오퍼 1,610·관측 약 6.5만, 2023-07~, 12-01 덤프 기준)이고, LLM에는 `agent` 스키마의 뷰 5개만 연다(공개 뷰): `offer_latest`(지금 가격), `price_history`(이력), `offer_disappeared`(가격표에서 빠짐), `commitment_discount`(약정 할인율), `disclosure_status`(공개 상태: 견적 문의·비공개·추적 여부, 12-02 추가).
 
 정해 둔 원칙
 - 도구는 LLM이 고르지 않는다. 엣지가 정하고, 재시도도 코드가 정한다.
 - DB 접속 정보는 MCP 자식에만 있다. 자식에는 LLM 모델·추적 키를 넘기지 않는다.
-- LLM이 보는 테이블은 공개 뷰 4개뿐이다.
+- LLM이 보는 테이블은 공개 뷰 5개뿐이다.
 
 ## 질문 1건
 
@@ -75,7 +75,8 @@ validate ─MCP→ sqlguard + 고르지 않은 뷰를 썼는지
  ▼
 execute  ─MCP→ run_query (안에서 다시 검증, LIMIT 101)
  │  0건이면 모델·사업자·국가 값이 데이터에 있는지 확인(1시간 캐시)
- │    오타로 보이면(h100, H10) 있는 값을 주고 make_sql로 한 번만 / 그냥 없는 값(VR200)은 답변에 넘김
+ │    오타로 보이면(h100, H10) 있는 값을 주고 make_sql로 한 번만 / 그냥 없는 값(RTX4090)은 답변에 넘김
+ │    모델·사업자 조건의 공개 상태(disclosure_status, public 제외)를 답변에 넘김(VR200 비공개 등)
  │  시간 초과·DB 장애 → 안내문 → finish
  │  schema 오류 → schema로, 나머지 → make_sql로
  │  (검증·실행 실패 합쳐 3번째 실패면 give_up)
@@ -101,7 +102,7 @@ finish → SSE metadata{route, path, notes, conditions, sources, collected_at} �
 | 층 | 내용 | 위치 |
 | --- | --- | --- |
 | 입력 | 민감어 검사. main과 agent 두 곳, LLM·LangSmith 전에 | `sensitive.py` |
-| SQL 구조 | SELECT 한 문장(`validate_sql`), 뷰 4개와 CTE만, 함수 허용 목록. reg* 형, `(x).f`, CROSS·NATURAL·쉼표 조인, FROM 함수, RECURSIVE, INTO, FOR UPDATE 차단(`check`·`check_select`) | `sqlguard.py` |
+| SQL 구조 | SELECT 한 문장(`validate_sql`), 뷰 5개와 CTE만, 함수 허용 목록. reg* 형, `(x).f`, CROSS·NATURAL·쉼표 조인, FROM 함수, RECURSIVE, INTO, FOR UPDATE 차단(`check`·`check_select`) | `sqlguard.py` |
 | SQL 의미 | 계약 유형이 섞인 가격 집계면 `contract_type` 고정이나 GROUP BY 필요 | `sqlguard.py:check_contract_type` |
 | DB | 읽기 전용 트랜잭션, search_path=agent, 5초, work_mem 16MB(`open_pool`). 100행 상한(`run_query`) | `db.py` |
 | 프로세스 | 자식 환경변수 허용 목록, UID 10001, 비밀값은 Secret | `tools.py`, `Dockerfile`, `k8s/query-agent.yaml` |
@@ -196,7 +197,7 @@ agy와 토론해 정한 순서
 | 검증 | OR·NOT 아래 `contract_type = …`는 한 값 고정으로 안 본다 |
 | 템플릿 도구 | 임베딩 설정이 없으면 MCP가 검색·저장 도구를 내놓지 않는다 |
 
-아키텍처(FastAPI → LangGraph → MCP stdio 자식 → RDS 뷰 4개)와 고정 그래프 방식은 그대로다.
+아키텍처(FastAPI → LangGraph → MCP stdio 자식 → RDS 공개 뷰)와 고정 그래프 방식은 그대로다.
 
 ### make_template을 뺀 이유
 
