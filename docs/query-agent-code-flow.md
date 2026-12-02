@@ -39,7 +39,7 @@ RDS  agent.* 공개 뷰 5개 / agent_internal.offer_listing / query_agent.sql_te
 | `sqlfacts.py` | SQL의 WHERE·HAVING·INNER JOIN ON 최상위 AND 조건과 GROUP BY로 적용 조건·주의 추출 |
 | `db.py` | `run_query`, `lookup_sources`(고정 SQL), 풀 두 개 |
 | `templates.py` | 질문 값 가리기, 임베딩, 템플릿 검색·저장 |
-| `sensitive.py` | 민감 입력 정규식(BE와 같은 규칙) |
+| `sensitive.py` | 민감 입력 정규식(BE 규칙에서 "비공개"를 "비공개 계약·단가·요율·견적·할인·제안"과 "비공개 가격 + 숫자"로 좁힘) |
 | `errors.py` | 예외 → `{isSuccess, code, message, meta}` |
 | `tracing.py` | LangSmith. 키 있을 때만 |
 | `template_admin.py` | init, views, list, show, approve/reject, reembed, approve-from-eval |
@@ -137,7 +137,7 @@ agy와 각자 읽고 토론해 합의한 것.
 - 마스킹 어휘 캐시라 재시작 전까지 새 모델은 안 가려진다.
 - `JOIN ... ON true`는 CROSS JOIN 차단을 피한다. 뷰가 작고 5초 제한이 있다.
 - 인증·요청 수 제한 없음. ClusterIP라 FE를 거쳐야만 들어온다.
-- 민감어 검사는 정규식이라 돌려 쓰거나 여러 턴에 나눠 쓰면 못 막는다. BE와 같은 규칙의 한계(`sensitive.py`).
+- 민감어 검사는 정규식이라 돌려 쓰거나 여러 턴에 나눠 쓰면 못 막는다. BE에서 가져온 규칙의 한계(`sensitive.py`).
 - 대화 1000개 상한은 쉬는 대화만 지운다. 동시에 처리 중인 대화가 많으면 그만큼 넘는다(`sessions.py:get`).
 - 롤링 배포 때 대화가 사라진다. 설계상 알려진 것이고 `start.expired`로 FE에 알린다.
 
