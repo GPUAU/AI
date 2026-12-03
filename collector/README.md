@@ -1,6 +1,6 @@
 # collector
 
-사업자별 GPU 공개 가격을 수집해 ERD 스키마(PostgreSQL 17)에 적재한다. 스키마(DDL·seed)는 이 컴포넌트가 소유한다.
+사업자별 GPU 공개 가격을 수집해 ERD 스키마(PostgreSQL 18)에 적재한다. 스키마(DDL·seed)는 이 컴포넌트가 소유한다.
 
 ## 구성
 
@@ -63,7 +63,7 @@ uv 없이 할 때: `python3.12 -m venv .venv && source .venv/bin/activate && pip
 
 ```bash
 python -m gpu_collector.erd init                  # 빈 DB면 DDL 적용, 이어서 seed 적용
-python -m gpu_collector.erd collect aws           # 매일 수집: aws | azure | verda | nebius | oracle | scaleway | fx(환율)
+python -m gpu_collector.erd collect aws           # 매일 수집: aws | azure | verda | nebius | oracle | scaleway | hyperstack | fx(환율)
 python -m gpu_collector.erd collect aws --date 2026-11-20     # 수집 기준일 지정(KST, 생략하면 오늘)
 python -m gpu_collector.erd collect verda --hourly           # 시간 단위(verda·aws·nebius, 아래 참고)
 python -m gpu_collector.erd collect nebius --only nebius_spot_price_api   # 출처 고르기(aws·nebius)
@@ -72,6 +72,7 @@ python -m gpu_collector.erd backfill fx --since 2023-07-01    # 과거 환율(�
 python -m gpu_collector.erd convert krw                       # USD 환산값을 원화로(원화 환산이 없는 행만)
 python -m gpu_collector.erd reverify              # 제3자 저장본 과거 관측의 원천 확인 다시 판정(매일 수집이 쌓인 뒤)
 python -m gpu_collector.erd status record         # 랙스케일·출시 예정 모델 수기 상태 기록
+python -m gpu_collector.erd specs oracle          # 이미 적재한 상품에 비어 있는 사양·근거 채우기(aws | oracle)
 python -m gpu_collector.erd report --model B300   # 최신 가격과 대상별 마지막 점검
 ```
 
