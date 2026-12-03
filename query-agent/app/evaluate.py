@@ -262,17 +262,24 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
         out |= {"sources_expected": expected, "sources_ok": bool(final.get("sources")) == expected}
 
     if item.get("gold_sql") and route == "sql":
-        gold = await tools.call("run_query", {"sql": item["gold_sql"]})
-        if not gold.get("ok"):
-            out["sql_ok"], out["sql_detail"] = False, f"정답 SQL 실행 실패: {gold.get('error')}"
-        elif got is None:
-            out["sql_ok"], out["sql_detail"] = False, "결과 없음(실행 실패·포기·시간 초과)"
+        golds = []  # 정답 SQL과 대체 정답(gold_sql_alt). 하나라도 맞으면 통과
+        for g_sql in [item["gold_sql"], *item.get("gold_sql_alt", [])]:
+            g = await tools.call("run_query", {"sql": g_sql})
+            if not g.get("ok"):
+                out["sql_ok"], out["sql_detail"] = False, f"정답 SQL 실행 실패: {g.get('error')}"
+                break
+            golds.append((g_sql, g))
         else:
-            out["sql_ok"], out["sql_detail"] = compare(item["compare"], gold, got, item["gold_sql"])
-            out["sql_weak"] = out["sql_ok"] and empty_gold(gold, item["gold_sql"])  # 정답이 0건이면 엉뚱한 SQL도 통과
-            # 검토 전 첫 SQL이 맞았나(검토의 오탐·잡아냄을 가른다)
-            out["first_sql_ok"] = (out["sql_ok"] if first_got is got
-                                   else compare(item["compare"], gold, first_got, item["gold_sql"])[0])
+            if got is None:
+                out["sql_ok"], out["sql_detail"] = False, "결과 없음(실행 실패·포기·시간 초과)"
+            else:
+                ok, detail, matched = match_gold(item["compare"], golds, got)
+                out["sql_ok"], out["sql_detail"] = ok, detail
+                out["sql_weak"] = ok and empty_gold(matched[1], matched[0])  # 정답이 0건이면 엉뚱한 SQL도 통과
+                if len(golds) > 1 and ok:
+                    out["gold_matched"] = golds.index(matched)  # 0 = 정답 SQL, 1~ = 대체 정답
+                # 검토 전 첫 SQL이 맞았나(검토의 오탐·잡아냄을 가른다)
+                out["first_sql_ok"] = ok if first_got is got else match_gold(item["compare"], golds, first_got)[0]
     elif item.get("gold_sql") and item["route"] == "sql":
         out["sql_ok"], out["sql_detail"] = False, f"경로가 {route}라 SQL 없음"
 
@@ -293,6 +300,17 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
         ok = out["route_ok"] and out.get("sql_ok", True) and out.get("answer_ok", True)
         out["status"] = "통과" if ok else "실패"
     return out
+
+
+def match_gold(method: str, golds: list[tuple[str, dict]], got: dict) -> tuple[bool, str, tuple[str, dict]]:
+    """정답 여럿 중 맞는 것. 없으면 첫 정답(원래 정답 SQL)의 비교 결과를 사유로."""
+    first = None
+    for g_sql, g in golds:
+        ok, detail = compare(method, g, got, g_sql)
+        if ok:
+            return True, detail, (g_sql, g)
+        first = first or (detail, (g_sql, g))
+    return False, first[0], first[1]
 
 
 def answered_result(events: list[dict]) -> dict | None:

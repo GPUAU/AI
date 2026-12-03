@@ -150,8 +150,9 @@ def test_trailing_comment_removed():
 def test_gold_sql_passes():
     # 평가 데이터셋의 정답 SQL은 모두 통과해야 한다(규칙이 정상 질문을 막지 않는지)
     items = [it for it in yaml.safe_load(EVAL.read_text(encoding="utf-8")) if it.get("gold_sql")]
-    failed = {it["id"]: validate_sql(it["gold_sql"]).message for it in items if not validate_sql(it["gold_sql"]).ok}
-    assert len(items) == 32 and not failed  # sql 31 + q33(거절 대신 뷰로 답할 때)
+    sqls = [(it["id"], s) for it in items for s in [it["gold_sql"], *it.get("gold_sql_alt", [])]]
+    failed = {qid: validate_sql(s).message for qid, s in sqls if not validate_sql(s).ok}
+    assert len(items) == 32 and len(sqls) == 36 and not failed  # sql 31 + q33, 대체 정답 4
 
 
 def test_views_in_template_with_placeholders():

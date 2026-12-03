@@ -13,7 +13,7 @@ import os
 from collections.abc import Awaitable, Callable
 
 DATASET = os.getenv("EVAL_DATASET") or "query-agent-eval"
-OUTPUT_KEYS = ("route", "route_alt", "gold_sql", "compare", "answer_must", "answer_must_not")
+OUTPUT_KEYS = ("route", "route_alt", "gold_sql", "gold_sql_alt", "compare", "answer_must", "answer_must_not")
 FEEDBACK_KEYS = ("route_ok", "sql_ok", "answer_ok", "view_recall_first", "sources_ok", "sql_weak", "first_sql_ok",
                  "review_retry", "review_warning")
 
