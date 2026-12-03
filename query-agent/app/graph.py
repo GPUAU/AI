@@ -425,9 +425,10 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
         return {"answer": GIVE_UP_ANSWER}
 
     async def finish(state: QState) -> dict:
-        # 쿼리 결과 원본은 대화 상태에 남기지 않는다
+        # 쿼리 결과 원본은 대화 상태에 남기지 않는다. review_fallback도 첫 조회 결과를 담는다(give_up만 쓰고 비움).
+        # 이번 턴 필드를 통째로 비우지는 않는다: agent.py가 노드 결과로 route·notes·sql을 읽어 답변 메타데이터를 만든다
         messages = [*state["messages"], {"role": "assistant", "content": state.get("answer") or ""}]
-        return {"messages": messages[-20:], "result": None, "provenance": None, "disclosure": []}
+        return {"messages": messages[-20:], "result": None, "provenance": None, "disclosure": [], "review_fallback": None}
 
     def after_router(state: QState) -> Literal["template_search", "finish"]:
         return "template_search" if state["route"] == "sql" else "finish"
