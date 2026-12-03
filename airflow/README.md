@@ -125,7 +125,7 @@ self-hosted runner(u1-3, 캠퍼스 Mac) → OIDC(gha-u1-3) → 이미지 빌드(
 | `k8s/airflow/ingress.yaml` | `https://u1-3.skala-us.com/airflow`, 캠퍼스 IP만 |
 | `k8s/airflow/create-secrets.sh` | Secret 2개 만들기·갱신(개인 kubeconfig) |
 
-- 자원(limits): scheduler 600m/2.5Gi, dag-processor 150m/512Mi, api-server 300m/1Gi. 팀 쿼터 4코어에서 FE·BE·cost-agent(1.75)와 BE 롤링(+1)을 빼고 남는 몫이라 모두 `Recreate`(롤링 여유분 없음).
+- 자원(limits): scheduler 600m/2.5Gi, dag-processor 150m/512Mi, api-server 300m/1Gi. 팀 쿼터(limits.cpu 4코어) 중 상시 3코어를 쓴다(Airflow 1.05, BE 0.7, cost-agent 0.7, query-agent 0.3, FE 0.25, 2026-12-04 확인). 남는 1코어는 BE·cost-agent·query-agent 롤링 여유분이라 Airflow는 모두 `Recreate`.
 - 이미지는 BE·FE와 같은 ECR 리포지토리 `teams/u1-3/app`에 `airflow-<sha>` 태그로 둔다. 태그는 덮어쓸 수 없어(IMMUTABLE) 같은 커밋을 다시 배포하면 push를 건너뛴다. 노드 IAM으로 pull하므로 imagePullSecrets는 쓰지 않는다.
 - 모든 pod는 SA `s3-access`(S3 IRSA)를 쓴다.
 - 메타 DB 접속 문자열은 `rds-credentials`의 `DATABASE_URL`(`?sslmode=require` 포함) 뒤에 `&options=-csearch_path%3Dairflow`를 붙인다.
@@ -153,7 +153,7 @@ kubectl -n u1-3 logs deploy/airflow-scheduler -c migrate      # 스키마·마�
 open https://u1-3.skala-us.com/airflow                         # 캠퍼스에서, admin 로그인
 ```
 
-DAG는 일시정지 상태로 올라온다. 로컬 적재를 멈추고 덤프를 RDS에 다시 적재한 뒤 켠다.
+새 DAG는 일시정지 상태로 올라온다. UI에서 켠다.
 
 ## DAG 추가
 
