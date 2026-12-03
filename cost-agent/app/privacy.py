@@ -39,6 +39,15 @@ def site_names() -> list[str]:
     return sorted({t.strip() for t in raw.split(",") if t.strip()}, key=len, reverse=True)
 
 
+def identifier_patterns(terms: list[str] | None = None) -> list[re.Pattern]:
+    """식별자(등록 용어·사업장명·이메일·URL·문서번호·회사명) 패턴. mask_text와 보고서 윤문(polish.mask)이 같은 규칙을 쓴다."""
+    names = [*(sensitive_terms() if terms is None else terms), *site_names()]
+    pats: list[re.Pattern] = []
+    if names:
+        pats.append(re.compile("|".join(map(re.escape, sorted(set(names), key=len, reverse=True))), re.I))
+    return pats + [_EMAIL, _URL, _DOC_NO, *_COMPANY]
+
+
 def mask_text(text: str, terms: list[str] | None = None) -> str:
     if not text:
         return text

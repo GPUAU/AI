@@ -23,9 +23,51 @@ def test_mask_keeps_grouped_numbers_as_one_value():
 
 
 def test_mask_hides_site_and_company_names(monkeypatch):
-    monkeypatch.setattr(P, "sensitive_terms", lambda: ["울산", "에스케이텔레콤"])
-    masked, _ = P.mask("울산 사업장 에스케이텔레콤 청구서입니다.")
+    monkeypatch.setenv("SENSITIVE_TERMS", "에스케이텔레콤")
+    masked, _ = P.mask("울산 사업장 에스케이텔레콤 청구서입니다.")  # 울산은 SITE_NAMES 기본값
     assert "울산" not in masked and "에스케이텔레콤" not in masked
+
+
+def test_mask_uses_same_identifier_rules_as_mapping_prompt():
+    """매핑 프롬프트(privacy.mask_text)가 가리는 식별자는 윤문 전송본에서도 가린다."""
+    text = ("솔빛컴퓨팅 견적 SIM-OPS-1026, (주)한빛데이터 담당 billing@hanbit-data.example, "
+            "https://portal.example.com 확인, 공급사 Acme Cloud Inc. 조건입니다.")
+    masked, vals = P.mask(text)
+    for bad in ("솔빛컴퓨팅", "SIM-OPS", "한빛데이터", "billing@", "portal.example", "Acme"):
+        assert bad not in masked, bad
+    assert P.restore(masked, vals) == text
+
+
+def test_mask_hides_session_file_names_with_spaces():
+    name = "03_시설운영팀_월 시설비 명세 및 모의 수납 영수증.pdf"
+    masked, vals = P.mask(f"{name}의 1쪽 표를 읽었습니다.", terms=[name, name[:-4]])
+    assert "시설운영팀" not in masked and "영수증" not in masked
+    assert P.restore(masked, vals) == f"{name}의 1쪽 표를 읽었습니다."
+
+
+def test_polish_payload_of_dept_docs_has_no_identifiers(dept_docs, tmp_path):
+    """팀 목데이터 8종 세션: 윤문 전송본에 회사명·견적번호·사업장·파일명·금액이 없다 (score_dept_docs.leaks의 윤문판)."""
+    from app.agent.models import Answer, Goal, Step
+    from app.agent.orchestrator import CostAgent, _session_terms
+    from app.mapping.rules import RulesMapper
+    from app.mapping.templates import TemplateStore
+    from app.service import BillService
+    from tests.test_agent import fake_backend, suggested
+    from tests.test_dept_acceptance import score_dept_docs
+    agent = CostAgent(BillService(RulesMapper(), TemplateStore(tmp_path)), fake_backend()[0])
+    s = agent.start_many(list(dept_docs.values()), Goal(terms_years=[3, 5]))
+    for _ in range(15):
+        if s.question is None:
+            break
+        q = s.question
+        s = agent.answer(s.id, Answer(question_id=q.id, values={}) if q.step == Step.ASSUMPTIONS else suggested(q))
+    sents = report_sentences(s) + [f"{d.file_name}의 표를 솔빛컴퓨팅 울산 SIM-261126-02 기준으로 읽었습니다." for d in dept_docs.values()]
+    complete, sent = _fake(lambda i, t: t)
+    P.polish_sentences(sents, complete, terms=_session_terms(s))
+    payload = sent["user"]
+    for bad in score_dept_docs.BANNED + [d.file_name for d in dept_docs.values()]:
+        assert bad not in payload, bad
+    assert not any(re.search(r"\d", P.TOKEN.sub("", it["text"])) for it in json.loads(payload)["items"])
 
 
 def test_guard_accepts_light_edit_and_rejects_meaning_changes():

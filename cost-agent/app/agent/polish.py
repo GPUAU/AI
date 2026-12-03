@@ -1,7 +1,8 @@
 """승인 보고서 문장 자동 윤문.
 
 보고서 문장(코드 템플릿 + 숫자)을 만들 때마다 한 번 다듬는다.
-1. 숫자·금액·모델명·파일명·따옴표 안 이름·사업장명을 ⟦0⟧ 같은 자리표로 가린다 (가린 사본만 밖으로 나간다).
+1. 숫자·금액·모델명·파일명·따옴표 안 이름과, 매핑 프롬프트와 같은 식별자(등록 용어·사업장명·회사명·이메일·URL·문서번호)·
+   이 세션의 업로드 파일명·표지 기재 정보를 ⟦0⟧ 같은 자리표로 가린다 (가린 사본만 밖으로 나간다).
 2. LLM을 한 번 부른다. 지시는 humanize-korean(im-not-ai, MIT)의 슬림 룰북 그대로.
 3. 문장마다 코드로 검사한다: 자리표가 그대로인지, 새 숫자가 없는지, 부정·완곡·당위가 남았는지, 30% 넘게 바꾸지 않았는지.
 4. 통과한 문장만 값을 되돌려 쓴다. 나머지와 LLM 실패는 템플릿 문장 그대로 둔다 (보고서는 윤문 때문에 실패하지 않는다).
@@ -14,7 +15,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 
-from ..privacy import sensitive_terms
+from ..privacy import identifier_patterns
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 TOKEN = re.compile(r"⟦\d+⟧")
@@ -75,8 +76,8 @@ def _rules() -> str:
     return p.read_text(encoding="utf-8") if p.is_file() else ""
 
 
-def mask(text: str) -> tuple[str, list[str]]:
-    """민감한 값을 자리표로 가린다. (가린 문장, 원래 값들)"""
+def mask(text: str, terms: list[str] | None = None) -> tuple[str, list[str]]:
+    """민감한 값을 자리표로 가린다. (가린 문장, 원래 값들) terms: 이 세션에서만 아는 식별자(파일명 등)."""
     vals: list[str] = []
 
     def put(m: re.Match) -> str:
@@ -84,11 +85,12 @@ def mask(text: str) -> tuple[str, list[str]]:
         return f"⟦{len(vals) - 1}⟧"
 
     out = str(text)
-    terms = sorted({t for t in sensitive_terms() if t}, key=len, reverse=True)
-    if terms:
-        out = re.sub("|".join(map(re.escape, terms)), put, out)
-    parts = re.split(r"(⟦\d+⟧)", out)  # 이미 넣은 자리표는 건드리지 않는다
-    return "".join(p if TOKEN.fullmatch(p) else _VALUE.sub(put, p) for p in parts), vals
+    # 매핑 프롬프트(privacy.mask_text)와 같은 식별자 규칙을 먼저, 그다음 숫자·파일명·따옴표 이름. 이미 넣은 자리표는 건드리지 않는다.
+    extra = sorted({t for t in terms or [] if t}, key=len, reverse=True)
+    pats = ([re.compile("|".join(map(re.escape, extra)))] if extra else []) + [*identifier_patterns(), _VALUE]
+    for rx in pats:
+        out = "".join(p if TOKEN.fullmatch(p) else rx.sub(put, p) for p in re.split(r"(⟦\d+⟧)", out))
+    return out, vals
 
 
 def restore(masked: str, vals: list[str]) -> str:
@@ -107,13 +109,13 @@ def guard(src: str, out: str) -> bool:
     return SequenceMatcher(None, src, out).ratio() >= 1 - MAX_CHANGE
 
 
-def polish_sentences(sentences: list[str], complete) -> dict:
+def polish_sentences(sentences: list[str], complete, terms: list[str] | None = None) -> dict:
     """complete(system, user, schema) -> JSON 문자열. 결과: {map: 원문→윤문, applied, total, error}."""
     todo = [t for t in dict.fromkeys(sentences) if re.search(r"[가-힣]{2}", t or "")]
     res = {"map": {}, "applied": 0, "total": len(todo), "error": None}
     if not todo:
         return res
-    masked = [mask(t) for t in todo]
+    masked = [mask(t, terms) for t in todo]
     user = json.dumps({"items": [{"id": i, "text": m} for i, (m, _) in enumerate(masked)]}, ensure_ascii=False)
     try:
         items = json.loads(complete(_GUIDE + _rules() + "\n</rulebook>", user, _SCHEMA)).get("items", [])

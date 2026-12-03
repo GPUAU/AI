@@ -995,7 +995,7 @@ class CostAgent(SheetFlow):
             return
         from .polish import polish_sentences
         from .report_html import report_sentences
-        s.report_polish = polish_sentences(report_sentences(s), complete)
+        s.report_polish = polish_sentences(report_sentences(s), complete, terms=_session_terms(s))
         p = s.report_polish
         self._log(s, Step.REPORT, "tool", f"보고서 문장 윤문: {p['applied']}/{p['total']}문장 적용"
                   + (" (AI 호출 실패로 템플릿 문장 그대로)" if p["error"] else ""))
@@ -1017,3 +1017,14 @@ class CostAgent(SheetFlow):
     @staticmethod
     def _qid() -> str:
         return uuid.uuid4().hex[:8]
+
+
+def _session_terms(s: AgentSession) -> list[str]:
+    """이 세션에서만 아는 식별자: 업로드 파일명(확장자 뺀 이름 포함)과 표지 기재 정보(제안사·담당자·작성부서 등).
+    보고서 윤문 때 LLM에 보내기 전에 가린다 (파일명에 띄어쓰기가 있으면 정규식만으로는 다 못 가린다)."""
+    names = [str(d.get("name") or "") for d in s.docs]
+    if s.draft is not None:
+        names.append(s.draft.file_name or "")
+    out = {n for n in names if n} | {n.rsplit(".", 1)[0] for n in names if "." in n}
+    out |= {str(v).strip() for v in (s.report_meta or {}).values() if isinstance(v, str) and len(v.strip()) >= 2}
+    return sorted(t for t in out if len(t) >= 2)
