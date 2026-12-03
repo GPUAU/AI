@@ -126,7 +126,9 @@
         SELECT *, lag(usd) OVER (PARTITION BY offer_id ORDER BY collected_date_kst) AS prev_usd FROM daily
       )
       SELECT contract_type, commitment_months, payment_option,
-             count(*) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd) AS changes
+             count(*) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd) AS changes,
+             round(avg((usd / prev_usd - 1) * 100) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd), 2)
+               AS avg_change_pct
       FROM d
       WHERE collected_date_kst >= (now() AT TIME ZONE 'Asia/Seoul')::date - 7
       GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
@@ -142,7 +144,9 @@
         SELECT *, lag(usd) OVER (PARTITION BY offer_id ORDER BY collected_date_kst) AS prev_usd FROM daily
       )
       SELECT contract_type, commitment_months, payment_option,
-             count(*) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd) AS changes
+             count(*) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd) AS changes,
+             round(avg((usd / prev_usd - 1) * 100) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd), 2)
+               AS avg_change_pct
       FROM d
       WHERE collected_date_kst >= (now() AT TIME ZONE 'Asia/Seoul')::date - 6
       GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
@@ -254,9 +258,11 @@
                (on_demand_usd_gpu_hour - commitment_usd_gpu_hour) * 730 AS saving
         FROM agent.commitment_discount
         WHERE model_name = 'H100' AND commitment_months = 12 AND discount_status IN ('ok', 'scenario')
-        ORDER BY provider_name, payment_option, discount_status, commitment_usd_gpu_hour
+        ORDER BY provider_name, payment_option, discount_status, commitment_usd_gpu_hour,
+                 on_demand_usd_gpu_hour, commitment_offer_id
       )
-      SELECT payment_option, discount_status, count(*) AS providers
+      SELECT payment_option, discount_status, count(*) AS providers,
+             round(min(saving)::numeric, 2) AS min_saving, round(max(saving)::numeric, 2) AS max_saving
       FROM rep GROUP BY 1, 2 ORDER BY 1, 2;
   compare: subset
   answer_must:

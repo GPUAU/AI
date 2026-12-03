@@ -251,12 +251,14 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
            "review_warning": REVIEW_WARNING in (final.get("conditions") or [])}
     if views:
         out |= {"views_first": views[0]["views"], "views_final": views[-1]["views"], "view_source": views[0]["source"]}
-    if item.get("gold_sql"):
-        out["gold_views"] = sorted(views_in(item["gold_sql"]))
-        if views and out["gold_views"]:
-            gold_views, first = set(out["gold_views"]), set(views[0]["views"])
-            out |= {"view_recall_first": gold_views <= first, "view_recall_final": gold_views <= set(views[-1]["views"]),
-                    "view_extra": len(first - gold_views)}
+    if item.get("gold_sql"):  # 정답·대체 정답 중 하나의 뷰를 다 골랐으면 맞게 고른 것
+        options = [v for v in (views_in(s) for s in [item["gold_sql"], *item.get("gold_sql_alt", [])]) if v]
+        out["gold_views"] = sorted(options[0]) if options else []
+        if views and options:
+            first, final = set(views[0]["views"]), set(views[-1]["views"])
+            hit = next((v for v in options if v <= first), options[0])
+            out |= {"view_recall_first": hit <= first, "view_recall_final": any(v <= final for v in options),
+                    "view_extra": len(first - hit)}
     if route == "sql" and sql:
         expected = expects_sources(sql, got)
         out |= {"sources_expected": expected, "sources_ok": bool(final.get("sources")) == expected}
@@ -270,6 +272,8 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
                 break
             golds.append((g_sql, g))
         else:
+            if first_got is not None:  # 검토 전 첫 SQL이 맞았나(검토의 오탐·잡아냄을 가른다). 끝내 결과가 없어도 계산
+                out["first_sql_ok"] = match_gold(item["compare"], golds, first_got)[0]
             if got is None:
                 out["sql_ok"], out["sql_detail"] = False, "결과 없음(실행 실패·포기·시간 초과)"
             else:
@@ -278,8 +282,6 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
                 out["sql_weak"] = ok and empty_gold(matched[1], matched[0])  # 정답이 0건이면 엉뚱한 SQL도 통과
                 if len(golds) > 1 and ok:
                     out["gold_matched"] = golds.index(matched)  # 0 = 정답 SQL, 1~ = 대체 정답
-                # 검토 전 첫 SQL이 맞았나(검토의 오탐·잡아냄을 가른다)
-                out["first_sql_ok"] = ok if first_got is got else match_gold(item["compare"], golds, first_got)[0]
     elif item.get("gold_sql") and item["route"] == "sql":
         out["sql_ok"], out["sql_detail"] = False, f"경로가 {route}라 SQL 없음"
 
