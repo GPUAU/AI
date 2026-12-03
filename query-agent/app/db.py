@@ -81,7 +81,9 @@ async def run_query(pool: AsyncConnectionPool, sql: str, max_rows: int = 100) ->
 
 
 SOURCES_SQL = """
-SELECT provider_name, source_type, source_url, min(collected_at), max(collected_at), count(*),
+SELECT provider_name, array_agg(DISTINCT contract_type ORDER BY contract_type),
+       array_agg(DISTINCT source_type ORDER BY source_type), array_agg(DISTINCT source_url ORDER BY source_url),
+       min(collected_at), max(collected_at), count(*),
        min(min(collected_at)) OVER (), max(max(collected_at)) OVER (), count(*) OVER ()
 FROM agent.offer_latest
 WHERE listing_status = 'listed' AND is_fresh
@@ -89,16 +91,39 @@ WHERE listing_status = 'listed' AND is_fresh
   AND (%(models)s::text[] IS NULL OR model_name = ANY(%(models)s))
   AND (%(countries)s::text[] IS NULL OR country_code = ANY(%(countries)s))
   AND (%(contracts)s::text[] IS NULL OR contract_type = ANY(%(contracts)s))
-GROUP BY provider_name, source_type, source_url
-ORDER BY provider_name, source_url
+GROUP BY provider_name
+ORDER BY provider_name
 LIMIT %(limit)s
 """
 SOURCE_FILTERS = ("providers", "models", "countries", "contracts")
 
+# 사람이 보는 공식 가격 페이지(2026-12-03 확인). 수집 주소(source_url)는 API·문서 원본이라 눌러도 쓸모가 없다
+# (AWS는 서명 요청만 받고, 리전마다 주소가 따로라 출처가 길어진다). 그래서 출처는 사업자당 한 줄, 이 페이지로 보여 준다.
+# 키: (사업자, 계약 유형). 계약 유형이 None이면 그 사업자의 기본 페이지
+PRICE_PAGES = {
+    ("AWS", None): "https://aws.amazon.com/ec2/pricing/on-demand/",
+    ("AWS", "spot"): "https://aws.amazon.com/ec2/spot/pricing/",
+    ("AWS", "commitment"): "https://aws.amazon.com/savingsplans/compute-pricing/",
+    ("Azure", None): "https://azure.microsoft.com/en-us/pricing/details/virtual-machines/linux/",
+    ("Oracle", None): "https://www.oracle.com/cloud/compute/pricing/",  # 자동 접속은 403이라 브라우저로만 확인
+    ("Scaleway", None): "https://www.scaleway.com/en/pricing/gpu/",
+    ("Verda", None): "https://verda.com/pricing",
+    ("Nebius", None): "https://nebius.com/prices",
+    ("Hyperstack", None): "https://www.hyperstack.cloud/gpu-pricing",
+}
+
+
+def price_page(provider: str, contracts: list[str]) -> str | None:
+    """계약 유형이 하나면 그 페이지(있으면), 아니면 사업자 기본 페이지. 모르는 사업자는 None."""
+    if len(contracts) == 1 and (provider, contracts[0]) in PRICE_PAGES:
+        return PRICE_PAGES[(provider, contracts[0])]
+    return PRICE_PAGES.get((provider, None))
+
 
 async def lookup_sources(pool: AsyncConnectionPool, filters: dict, limit: int = 20) -> dict:
     """답변 근거의 출처·수집 시각(UTC). LLM SQL이 아니라 고정 SQL에 값만 넣는다(현재 가격표의 listed·fresh 오퍼).
-    조건이 하나도 없으면 범위가 너무 넓어 조회하지 않는다."""
+    사업자당 한 줄: url은 공식 가격 페이지(source_type official_page), 실제 수집 주소는 api_urls·collected_via에 남긴다.
+    가격 페이지를 모르는 사업자는 수집 주소 하나를 그대로 쓴다. 조건이 하나도 없으면 범위가 너무 넓어 조회하지 않는다."""
     params = {k: ([str(v) for v in filters[k]][:50] or None) if filters.get(k) else None for k in SOURCE_FILTERS}
     if not any(params.values()):
         return {"ok": True, "sources": [], "collected_at": None, "truncated": False}
@@ -108,12 +133,16 @@ async def lookup_sources(pool: AsyncConnectionPool, filters: dict, limit: int = 
             rows = await cur.fetchall()
     except (errors.Error, PoolTimeout) as e:
         return _error("unavailable", str(e)[:200])
-    sources = [{"provider": p, "source_type": t, "url": u, "collected_from": utc(lo), "collected_to": utc(hi),
-                "offers": n} for p, t, u, lo, hi, n, *_ in rows[:limit]]
-    first = rows[0] if rows else None  # 전체 범위·그룹 수는 상한과 무관하게 SQL 창 함수로
+    sources = []
+    for provider, contracts, types, urls, lo, hi, n, *_ in rows[:limit]:
+        page = price_page(provider, list(contracts))
+        sources.append({"provider": provider, "source_type": "official_page" if page else types[0],
+                        "url": page or urls[0], "collected_via": list(types), "api_urls": list(urls),
+                        "collected_from": utc(lo), "collected_to": utc(hi), "offers": n})
+    first = rows[0] if rows else None  # 전체 범위·사업자 수는 상한과 무관하게 SQL 창 함수로
     return {"ok": True, "sources": sources,
-            "collected_at": {"min": utc(first[6]), "max": utc(first[7])} if first and first[6] else None,
-            "truncated": bool(first) and first[8] > limit}
+            "collected_at": {"min": utc(first[7]), "max": utc(first[8])} if first and first[7] else None,
+            "truncated": bool(first) and first[9] > limit}
 
 
 def utc(value: datetime | None) -> str | None:

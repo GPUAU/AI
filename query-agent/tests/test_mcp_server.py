@@ -108,6 +108,18 @@ async def test_lookup_sources(settings):
         injected = await call(client, "lookup_sources", {"providers": ["AWS' OR '1'='1"]})
     assert got["ok"] and got["sources"] and {s["provider"] for s in got["sources"]} == {"AWS"}
     assert all(s["url"] and s["offers"] > 0 for s in got["sources"])
+    # 사업자당 한 줄, 링크는 공식 가격 페이지. 수집 주소(리전별 API)는 api_urls에 남는다
+    assert len(got["sources"]) == 1 and got["sources"][0]["url"] == "https://aws.amazon.com/ec2/pricing/on-demand/"
+    assert got["sources"][0]["source_type"] == "official_page"
+    assert got["sources"][0]["api_urls"] and all("api.pricing" in u for u in got["sources"][0]["api_urls"])
     assert got["collected_at"]["min"] <= got["collected_at"]["max"]
     assert none == {"ok": True, "sources": [], "collected_at": None, "truncated": False}  # 조건 없으면 조회 안 함
     assert injected["ok"] and injected["sources"] == []  # 값은 바인딩되어 SQL이 바뀌지 않는다
+
+
+def test_price_page_by_contract():
+    from app.db import price_page
+    assert price_page("AWS", ["spot"]) == "https://aws.amazon.com/ec2/spot/pricing/"
+    assert price_page("AWS", ["on_demand", "spot"]) == "https://aws.amazon.com/ec2/pricing/on-demand/"  # 섞이면 기본
+    assert price_page("Verda", ["spot"]) == "https://verda.com/pricing"  # 계약별 페이지가 없으면 기본
+    assert price_page("없는사업자", ["spot"]) is None  # 모르면 수집 주소를 그대로 쓴다
