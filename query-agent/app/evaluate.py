@@ -4,9 +4,9 @@
     uv run python -m app.evaluate --only q02,q30  # 일부
     OPENAI_MODEL=… ROUTER_MODEL=… JUDGE_MODEL=gpt-6.2-sol EMBEDDING_MODEL= uv run python -m app.evaluate
                                                   # 모델 비교: 심사 모델 고정, 템플릿 끔
-    uv run python -m app.evaluate --label "P2 전"  # 실행 이름(MLflow run 이름)
+    uv run python -m app.evaluate --label "P2 전"  # 실행 이름(LangSmith 실험 이름 앞부분)
 결과: eval/results/<시각>.json(문항별 상세) + .md(요약). LangSmith에는 metadata eval_run·eval_id로 남는다.
-MLFLOW_TRACKING_URI가 있으면 MLflow에도 기록한다(app/eval_tracking.py). 회차 비교: python -m app.eval_diff A B
+LangSmith 키가 있으면 실험(Experiment)으로 기록한다(app/eval_langsmith.py, --local이면 안 함). 문항별 차이: python -m app.eval_diff A B
 지금 가격 대상이 0개인 DB(48시간 넘은 덤프)면 시작하지 않는다. 지금 가격 문항이 정답·생성 모두 0건으로 통과해서다.
 
 채점
@@ -30,15 +30,16 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+import langsmith as ls
 import yaml
 from langgraph.checkpoint.memory import InMemorySaver
 
 from . import llm as llm_mod
 from . import tracing
 from .agent import ask
-from . import eval_tracking
+from . import eval_langsmith
 from .config import ROOT, LLMSettings, Settings
-from .graph import CURRENT_VIEWS, ROWS_FOR_ANSWER, Background, build_graph, has_data
+from .graph import CURRENT_VIEWS, REVIEW_WARNING, ROWS_FOR_ANSWER, Background, build_graph, has_data
 from .sqlfacts import extract
 from .llm import OpenAILLM
 from .sqlguard import views_in
@@ -231,9 +232,11 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
         template_hits += [e["id"] for e in events if e["type"] == "template"]
 
     views = [e for e in events if e["type"] == "views"]  # 마지막 턴의 뷰 선택(첫 선택, 재시도 뒤 최종)
+    reviews = [e for e in events if e["type"] == "review"]  # 결과 검토(P2)
+    first_got = next((e for e in events if e["type"] == "result"), None)  # 검토로 다시 만들기 전 첫 결과
     final = next(e for e in reversed(events) if e["type"] == "answer")
     sql = next((e["sql"] for e in reversed(events) if e["type"] == "sql"), None)
-    got = next((e for e in reversed(events) if e["type"] == "result"), None)
+    got = answered_result(events)
     retries = sum(e["type"] == "retry" for e in events)
     route = final["route"]
     expected = [item["route"], *item.get("route_alt", [])]
@@ -243,7 +246,9 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
            "route_ok": route in expected, "sql": sql, "retries": retries, "answer": final["answer"],
            "seconds": round(elapsed, 1), "first_token": first_token, "usage": acc, "saved_templates": saved_templates,
            "template_hits": template_hits,  # acc는 심사가 끝날 때까지 채워진다
-           "warnings": [c for c in final.get("conditions") or [] if c.startswith("주의")]}
+           "warnings": [c for c in final.get("conditions") or [] if c.startswith("주의")],
+           "review_verdicts": [e["verdict"] for e in reviews], "review_retry": any(e.get("retry") for e in reviews),
+           "review_warning": REVIEW_WARNING in (final.get("conditions") or [])}
     if views:
         out |= {"views_first": views[0]["views"], "views_final": views[-1]["views"], "view_source": views[0]["source"]}
     if item.get("gold_sql"):
@@ -265,6 +270,9 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
         else:
             out["sql_ok"], out["sql_detail"] = compare(item["compare"], gold, got, item["gold_sql"])
             out["sql_weak"] = out["sql_ok"] and empty_gold(gold, item["gold_sql"])  # 정답이 0건이면 엉뚱한 SQL도 통과
+            # 검토 전 첫 SQL이 맞았나(검토의 오탐·잡아냄을 가른다)
+            out["first_sql_ok"] = (out["sql_ok"] if first_got is got
+                                   else compare(item["compare"], gold, first_got, item["gold_sql"])[0])
     elif item.get("gold_sql") and item["route"] == "sql":
         out["sql_ok"], out["sql_detail"] = False, f"경로가 {route}라 SQL 없음"
 
@@ -272,8 +280,9 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
         history = "\n".join(f"사용자: {q}\n챗봇: {a}" for q, a in zip(turns[:-1], answers[:-1]))
         with_rows = route == "sql" and got is not None and has_data(got)
         must_not = [*item.get("answer_must_not", []), *([NUMBER_CHECK] if with_rows else [])]
-        checks = await judge(llm, turns[-1], final["answer"] or "", item.get("answer_must", []),
-                             must_not, history, got if with_rows else None)
+        with ls.tracing_context(enabled=False):  # 심사는 챗봇 실행 추적에 넣지 않는다
+            checks = await judge(llm, turns[-1], final["answer"] or "", item.get("answer_must", []),
+                                 must_not, history, got if with_rows else None)
         out["checks"] = checks
         out["answer_ok"] = all(c["pass"] for c in checks)
     out["judge_tokens"] = acc.get("judge", {}).get("tokens", 0)
@@ -284,6 +293,17 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
         ok = out["route_ok"] and out.get("sql_ok", True) and out.get("answer_ok", True)
         out["status"] = "통과" if ok else "실패"
     return out
+
+
+def answered_result(events: list[dict]) -> dict | None:
+    """답변에 쓴 결과: 마지막 result. 단 검토가 다시 만들기로 버린 결과(그 뒤 새 결과가 없으면)는 아니다."""
+    last = None
+    for e in events:
+        if e["type"] == "result":
+            last = e
+        elif e["type"] == "review" and e.get("retry"):
+            last = None
+    return last
 
 
 def empty_gold(gold: dict, gold_sql: str) -> bool:
@@ -319,11 +339,15 @@ def environment() -> dict:
             "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "prompts_hash": file_hash(ROOT / "app/prompts.py"), "schema_doc_hash": file_hash(settings.schema_doc),
             "dataset_hash": file_hash(DATASET), "database": settings.database_url.rsplit("/", 1)[-1].split("?")[0],
-            "embedding_model": os.getenv("EMBEDDING_MODEL") or None}
+            "embedding_model": os.getenv("EMBEDDING_MODEL") or None,
+            "sql_review": os.getenv("SQL_REVIEW", "on").lower() not in ("off", "false", "0")}
 
 
-async def main(only: set[str] | None, concurrency: int, label: str | None = None) -> Path:
-    items = [it for it in yaml.safe_load(DATASET.read_text(encoding="utf-8")) if not only or it["id"] in only]
+async def main(only: set[str] | None, concurrency: int, label: str | None = None, local: bool = False) -> Path:
+    if local:  # 추적도 끈다(켜 두면 운영 프로젝트에 평가 실행이 섞인다)
+        os.environ["LANGSMITH_TRACING"] = "false"
+    every = yaml.safe_load(DATASET.read_text(encoding="utf-8"))
+    items = [it for it in every if not only or it["id"] in only]
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
     settings = LLMSettings.from_env()
     llm = OpenAILLM(settings)
@@ -341,26 +365,32 @@ async def main(only: set[str] | None, concurrency: int, label: str | None = None
                              "정답·생성 모두 0건으로 통과합니다. 새 덤프로 바꾸고 다시 실행하세요.")
         background = Background()
         graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools), background)
+        meta = {"run_id": run_id, "model": llm.settings.model, "router_model": llm.settings.router_model,
+                "judge_model": judge_model, "templates": bool(os.getenv("EMBEDDING_MODEL")), "count": len(items),
+                "label": label, "only": ",".join(sorted(only)) if only else None, "concurrency": concurrency,
+                "fresh_offers": fresh_offers, "data_checked_at": str(checked_at), **environment()}
+        by_id = {it["id"]: it for it in items}
 
-        async def one(item):
-            async with sem:
-                r = await run_item(item, graph, tools, judge_llm, run_id, background)
-                print(f"{r['id']} {r['status']:>3} 경로 {r.get('route')}  {r.get('sql_detail', '')}", flush=True)
-                return r
+        async def target(inputs: dict) -> dict:
+            r = await run_item(by_id[inputs["id"]], graph, tools, judge_llm, run_id, background)
+            print(f"{r['id']} {r['status']:>3} 경로 {r.get('route')}  {r.get('sql_detail', '')}", flush=True)
+            return r
 
-        results = await asyncio.gather(*(one(it) for it in items))
+        if not local and os.getenv("LANGSMITH_TRACING") == "true":
+            results, meta["langsmith_experiment"] = await eval_langsmith.run_experiment(
+                ls.Client(), every, items, target, summarize, meta, concurrency)
+        else:
+            async def one(item):
+                async with sem:
+                    return await target({"id": item["id"]})
+            results = await asyncio.gather(*(one(it) for it in items))
         await background.drain()  # 문항 오류로 남은 저장 작업도 MCP를 닫기 전에 끝낸다
 
     RESULTS.mkdir(parents=True, exist_ok=True)
     base = RESULTS / run_id
-    meta = {"run_id": run_id, "model": llm.settings.model, "router_model": llm.settings.router_model,
-            "judge_model": judge_model, "templates": bool(os.getenv("EMBEDDING_MODEL")), "count": len(results),
-            "label": label, "only": ",".join(sorted(only)) if only else None, "concurrency": concurrency,
-            "fresh_offers": fresh_offers, "data_checked_at": str(checked_at), **environment()}
     base.with_suffix(".json").write_text(json.dumps({"meta": meta, "results": results}, ensure_ascii=False,
                                                     indent=2, default=str), encoding="utf-8")
     base.with_suffix(".md").write_text(report(meta, results), encoding="utf-8")
-    eval_tracking.log_run(meta, summarize(results), results, [base.with_suffix(".json"), base.with_suffix(".md")])
     return base
 
 
@@ -374,8 +404,8 @@ def mean(xs: list) -> float | None:
 
 
 def summarize(results: list) -> dict:
-    """회차 비교용 숫자(MLflow metrics). 값이 없는 지표는 뺀다."""
-    done = [r for r in results if r["status"] != "보류" and "error" not in r]
+    """회차 비교용 숫자(LangSmith 실험 요약). 값이 없는 지표는 뺀다."""
+    done = [r for r in results if r.get("status") not in ("보류", None) and "error" not in r]
     sql = [r for r in results if r.get("route") == "sql" and "seconds" in r]
     by_llm = [r for r in results if r.get("view_source") == "llm"]
     by_template = [r for r in results if r.get("view_source") == "template"]
@@ -383,7 +413,7 @@ def summarize(results: list) -> dict:
     for r in results:
         for task, t in r.get("usage", {}).items():
             tasks[task] = tasks.get(task, 0) + t["tokens"]
-    m = {f"count_{k}": sum(r["status"] == s for r in results)
+    m = {f"count_{k}": sum(r.get("status") == s for r in results)
          for k, s in (("pass", "통과"), ("fail", "실패"), ("pending", "보류"), ("error", "오류"))}
     m |= {"route_acc": share(done, "route_ok"), "sql_acc": share(done, "sql_ok"), "answer_acc": share(done, "answer_ok"),
           "sql_weak": sum(bool(r.get("sql_weak")) for r in results),
@@ -391,14 +421,28 @@ def summarize(results: list) -> dict:
           "view_extra_avg": mean([r["view_extra"] for r in by_llm if "view_extra" in r]),
           "view_recall_template": share(by_template, "view_recall_first"),
           "template_hit_items": sum(bool(r.get("template_hits")) for r in results),
-          "template_wrong_hits": sum(bool(r.get("template_hits")) and r["status"] == "실패" for r in results),
+          "template_wrong_hits": sum(bool(r.get("template_hits")) and r.get("status") == "실패" for r in results),
           "sources_ok": share(results, "sources_ok"), "warning_items": sum(bool(r.get("warnings")) for r in results),
+          # 결과 검토(P2): 첫 판정 기준. 오탐 = 첫 SQL이 맞았는데 미달, 잡아냄 = 첫 SQL이 틀려 미달 → 최종 정답
+          "review_mismatch_items": sum("mismatch" in r.get("review_verdicts", []) for r in results),
+          "review_retries": sum(bool(r.get("review_retry")) for r in results),
+          "review_errors": sum("error" in r.get("review_verdicts", []) for r in results),
+          "review_warnings": sum(bool(r.get("review_warning")) for r in results),
+          "review_false_alarm": sum(first_mismatch(r) and r.get("first_sql_ok") is True for r in results),
+          "review_catch": sum(first_mismatch(r) and r.get("first_sql_ok") is False and r.get("sql_ok") is True
+                              for r in results),
+          "review_miss": sum((r.get("review_verdicts") or ["-"])[0] == "ok" and r.get("first_sql_ok") is False
+                             for r in results),
           "retries": sum(r.get("retries", 0) for r in results),
           "latency_avg": mean([r["seconds"] for r in sql]), "latency_max": max((r["seconds"] for r in sql), default=None),
           "first_token_avg": mean([r["first_token"] for r in sql if r.get("first_token") is not None]),
           "tokens_total": sum(v for k, v in tasks.items() if k != "judge"),
           **{f"tokens_{k}": v for k, v in tasks.items()}}
     return {k: v for k, v in m.items() if v is not None}
+
+
+def first_mismatch(r: dict) -> bool:
+    return (r.get("review_verdicts") or ["-"])[0] == "mismatch"
 
 
 def pct(v: float | None) -> str:
@@ -437,9 +481,13 @@ def report(meta: dict, results: list) -> str:
              f"더 고른 뷰 평균 {s.get('view_extra_avg', 0):.2f}개 |",
              f"| 출처 첨부 | 기대와 일치 {rate(results, 'sources_ok')} |",
              f"| 주의 조건 | {s.get('warning_items', 0)}문항 |",
+             f"| 결과 검토 | 미달 {s.get('review_mismatch_items', 0)}문항(다시 만듦 {s.get('review_retries', 0)}, "
+             f"주의 {s.get('review_warnings', 0)}), 잡아냄 {s.get('review_catch', 0)}, 오탐 {s.get('review_false_alarm', 0)}, "
+             f"놓침 {s.get('review_miss', 0)} |",
              f"| 노드별 토큰 | {', '.join(f'{k[7:]} {v:,}' for k, v in s.items() if k.startswith('tokens_') and k != 'tokens_total')} |",
              f"| 데이터 | `{meta.get('database')}`, 지금 가격 대상 {meta.get('fresh_offers')}개, "
-             f"마지막 확인 {meta.get('data_checked_at')} |", "",
+             f"마지막 확인 {meta.get('data_checked_at')} |",
+             f"| LangSmith 실험 | {meta.get('langsmith_experiment') or '기록 안 함'} |", "",
              "## 문항별", "", "| id | 상태 | 경로(기대) | SQL | 답변 | 뷰 | 출처 | 재시도 | 초 |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in results:
@@ -472,10 +520,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", help="쉼표로 나눈 문항 id")
     parser.add_argument("--concurrency", type=int, default=4)
-    parser.add_argument("--label", help="실행 이름(예: 'P2 전'). MLflow run 이름")
+    parser.add_argument("--label", help="실행 이름(예: 'P2 전'). LangSmith 실험 이름 앞부분")
+    parser.add_argument("--local", action="store_true", help="LangSmith 실험으로 기록하지 않는다(결과 파일만)")
     args = parser.parse_args()
     try:
-        path = asyncio.run(main(set(args.only.split(",")) if args.only else None, args.concurrency, args.label))
+        path = asyncio.run(main(set(args.only.split(",")) if args.only else None, args.concurrency, args.label,
+                                args.local))
         print(f"\n결과: {path}.md")
     finally:
         tracing.flush()

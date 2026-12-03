@@ -1,4 +1,3 @@
-import pytest
 
 from app.evaluate import compare
 
@@ -96,7 +95,7 @@ def test_both_empty_ignores_columns():
 
 # ── 계측(요약 지표·회차 차이·MLflow) ─────────────────────────────────────
 
-from app import eval_tracking  # noqa: E402
+from app import eval_langsmith  # noqa: E402
 from app.eval_diff import diff  # noqa: E402
 from app.evaluate import summarize  # noqa: E402
 
@@ -139,34 +138,6 @@ def test_diff_reports_changed_items_only():
     assert ("c", "문항", "있음", "없음") in rows and not [r for r in rows if r[0] == "a"]
 
 
-def test_tracking_off_without_uri(monkeypatch):
-    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
-    assert not eval_tracking.enabled() and eval_tracking.log_run({"run_id": "x"}, {}, [], []) is None
-
-
-def test_tracking_table_flattens_lists():
-    t = eval_tracking.table(RESULTS, "r1")
-    assert t["views_first"][0] == "offer_latest, price_history" and t["eval_run"] == ["r1"] * 3
-    assert len({len(v) for v in t.values()}) == 1  # 열 길이가 같다
-
-
-def test_tracking_logs_params_metrics_and_artifacts(tmp_path, monkeypatch):
-    mlflow = pytest.importorskip("mlflow")
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path}/mlflow.db")
-    monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "test-eval")
-    monkeypatch.setenv("MLFLOW_ARTIFACT_LOCATION", str(tmp_path / "artifacts"))
-    report = tmp_path / "r1.md"
-    report.write_text("# 평가", encoding="utf-8")
-    meta = {"run_id": "r1", "label": "P2 전", "model": "m", "git_sha": "abc", "fresh_offers": 669}
-    run_id = eval_tracking.log_run(meta, summarize(RESULTS), RESULTS, [report])
-    assert run_id
-    run = mlflow.get_run(run_id)
-    assert run.info.run_name == "P2 전" and run.data.params["git_sha"] == "abc" and run.data.params["only"] == ""
-    assert run.data.metrics["count_pass"] == 1.0 and run.data.tags["eval_run"] == "r1"
-    files = {f.path for f in mlflow.MlflowClient().list_artifacts(run_id)}
-    assert {"questions.json", "r1.md"} <= files and (tmp_path / "artifacts").is_dir()  # 저장소 밖에 쓰지 않는다
-
-
 def test_empty_gold_only_for_no_rows_or_blank_aggregate():
     from app.evaluate import empty_gold
     assert empty_gold({"columns": ["n"], "rows": []}, "SELECT x FROM offer_latest")
@@ -185,4 +156,88 @@ def test_sources_expected_only_for_listed_current_offers():
     assert not expects_sources("SELECT provider_name FROM price_history", rows)
     assert expects_sources("SELECT provider_name FROM commitment_discount", rows)
     assert not expects_sources(listed, {"columns": ["n"], "rows": [[0]]})  # 데이터 없음
+
+
+def test_example_fields_split_mentor_and_keep_expectations():
+    f = eval_langsmith.example_fields({"id": "q01", "faq": 1, "question": "H100 시장가 얼마야?", "route": "sql",
+                                       "answer_must": ["a"], "note": "무시"})
+    assert f["inputs"] == {"id": "q01", "turns": ["H100 시장가 얼마야?"]} and f["split"] == "mentor"
+    assert f["outputs"] == {"route": "sql", "answer_must": ["a"]} and f["metadata"] == {"id": "q01", "faq": 1}
+    two = eval_langsmith.example_fields({"id": "q46", "turns": [{"question": "a"}, {"question": "b"}], "route": "sql"})
+    assert two["inputs"]["turns"] == ["a", "b"] and two["split"] == "base"
+
+
+class FakeRun:
+    def __init__(self, outputs):
+        self.outputs = outputs
+
+
+def test_feedback_moves_scores_and_reasons():
+    out = {**RESULTS[1], "sql_detail": "행 수 다름", "checks": [{"text": "확정과 추정을 섞음", "pass": False}]}
+    fb = {r["key"]: r for r in eval_langsmith.feedback(FakeRun(out), None)["results"]}
+    assert fb["pass"]["score"] == 0 and "행 수 다름" in fb["pass"]["comment"] and "확정과 추정" in fb["pass"]["comment"]
+    assert fb["sql_ok"]["score"] == 0 and fb["route_ok"]["score"] == 1 and "sql_weak" not in fb
+
+
+def test_summary_evaluator_reports_summarize():
+    res = eval_langsmith.summary(summarize)([FakeRun(r) for r in RESULTS], [])["results"]
+    assert {"key": "count_pass", "score": 1} in res and {"key": "ktokens_total", "score": 0.6} in res
+    assert all(abs(r["score"]) <= 99999 for r in res)  # LangSmith 점수 범위
+
+
+class FakeClient:
+    """sync_dataset이 부르는 것만."""
+
+    def __init__(self, examples):
+        self.examples, self.calls = examples, []
+
+    def has_dataset(self, dataset_name):
+        return True
+
+    def read_dataset(self, dataset_name):
+        return type("D", (), {"id": "ds"})()
+
+    def list_examples(self, dataset_id):
+        return list(self.examples)
+
+    def create_example(self, **kw):
+        self.calls.append(("create", kw["inputs"]["id"]))
+
+    def update_example(self, example_id, **kw):
+        self.calls.append(("update", kw["inputs"]["id"]))
+
+    def delete_example(self, example_id):
+        self.calls.append(("delete", example_id))
+
+
+def test_sync_dataset_creates_updates_and_deletes_only_changes():
+    def ex(eid, item):
+        f = eval_langsmith.example_fields(item)
+        return type("E", (), {"id": eid, "inputs": f["inputs"], "outputs": f["outputs"],
+                              "metadata": {**f["metadata"], "dataset_split": [f["split"]]}})()
+    same = {"id": "q01", "question": "a", "route": "sql"}
+    old = {"id": "q02", "question": "b", "route": "sql"}
+    client = FakeClient([ex("e1", same), ex("e2", old), ex("e3", {"id": "q99", "question": "x", "route": "sql"})])
+    eval_langsmith.sync_dataset(client, [same, {**old, "route": "clarify"}, {"id": "q03", "question": "c", "route": "sql"}])
+    assert sorted(client.calls) == [("create", "q03"), ("delete", "e3"), ("update", "q02")]
+
+
+def test_review_metrics_split_catch_false_alarm_and_miss():
+    rs = [{"id": "a", "status": "통과", "review_verdicts": ["mismatch", "ok"], "review_retry": True,
+           "first_sql_ok": False, "sql_ok": True},  # 잡아냄
+          {"id": "b", "status": "통과", "review_verdicts": ["mismatch", "mismatch"], "review_retry": True,
+           "review_warning": True, "first_sql_ok": True, "sql_ok": True},  # 오탐
+          {"id": "c", "status": "실패", "review_verdicts": ["ok"], "first_sql_ok": False, "sql_ok": False}]  # 놓침
+    s = summarize(rs)
+    assert (s["review_catch"], s["review_false_alarm"], s["review_miss"]) == (1, 1, 1)
+    assert (s["review_mismatch_items"], s["review_retries"], s["review_warnings"]) == (2, 2, 1)
+
+
+def test_answered_result_skips_result_discarded_by_review():
+    from app.evaluate import answered_result
+    first, second = {"type": "result", "n": 1}, {"type": "result", "n": 2}
+    retry = {"type": "review", "verdict": "mismatch", "retry": True}
+    assert answered_result([first, retry, second]) is second
+    assert answered_result([first, retry]) is None  # 다시 만든 SQL이 실행되지 못함
+    assert answered_result([first, {"type": "review", "verdict": "ok"}]) is first
 

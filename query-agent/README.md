@@ -16,19 +16,18 @@ uv run pytest -q
 
 셸에 `OPENAI_API_KEY`가 이미 있으면 `.env`보다 우선한다(배포 Secret 우선). 로컬에서 `.env` 키를 쓰려면 `env -u OPENAI_API_KEY`를 붙인다.
 
-### 평가 기록(MLflow)
+### 평가 기록(LangSmith 실험)
 
-평가 실행 1번이 MLflow run 1건이다. 설정(모델·git·프롬프트·덤프), 지표(경로·SQL·답변·뷰 선택·출처·지연·노드별 토큰), 문항별 표를 남긴다. `MLFLOW_TRACKING_URI`가 없으면 기록하지 않는다(운영 이미지에는 mlflow가 없다).
+LangSmith 키가 있으면 평가가 LangSmith 실험(Experiment)으로 기록된다. `eval/questions.yaml`이 원본이고, 실행할 때 데이터셋 `query-agent-eval`을 yaml에 맞춘다(멘토 예시 질문은 split `mentor`). 문항마다 점수(pass·경로·SQL·답변·뷰·출처)와 그 실행 추적이 붙어, 화면에서 틀린 문항의 프롬프트·SQL로 바로 간다. 결과 파일(eval/results)도 그대로 남는다.
 
 ```bash
-uv sync --extra dev --extra eval
-MLFLOW_TRACKING_URI=sqlite:///eval/mlflow.db uv run python -m app.evaluate --label "P2 전"
-uv run mlflow ui --backend-store-uri sqlite:///eval/mlflow.db --port 5055
+uv run python -m app.evaluate --label "P2 전"
+uv run python -m app.evaluate --only q02,q08 --local
 uv run python -m app.eval_diff 20261203-101500 20261203-113000
 ```
 
-화면은 http://127.0.0.1:5055. `eval_diff`는 두 실행(eval/results의 id)에서 문항별로 바뀐 것을 보여 준다.
-
+- `--label`은 실험 이름 앞부분, `--local`은 LangSmith에 기록하지 않는다. `eval_diff`는 두 실행(eval/results의 id)에서 문항별로 바뀐 것을 보여 준다.
+- 화면: LangSmith → Datasets & Experiments → `query-agent-eval` → Experiments. 실험 두 개를 골라 Compare.
 - 지금 가격 대상이 0개인 DB(48시간 지난 덤프)면 평가가 시작하지 않는다. 비교할 두 실행은 같은 덤프로 만료 전에 돌린다.
 - 지표 뜻은 [평가 문서](../docs/query-agent-evaluation.md) "계측".
 
