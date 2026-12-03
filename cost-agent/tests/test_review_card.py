@@ -8,12 +8,17 @@ from tests.test_agent import Agent, start, suggested  # noqa: F401
 
 
 def to_review(Agent, tmp_path, doc):
-    agent, s = start(Agent, tmp_path, doc("c"))   # 가짜 BE: 원가 $2.0, 제안가 $2.5 · 할인 15/25% → 5년가 $1.875 < 원가
+    agent, s = start(Agent, tmp_path, doc("c"))   # 가짜 BE: 원가 $2.0, 제안가 $2.5 · 할인 15/25%(직접 입력) → 5년가 $1.875 < 원가
     for _ in range(12):
         if s.question is None or s.question.step == Step.REVIEW:
             break
         q = s.question
-        ans = Answer(question_id=q.id, choice="keep") if q.step == Step.MARKET else suggested(q)  # 제안가 유지
+        if q.step == Step.MARKET:
+            ans = Answer(question_id=q.id, choice="keep")  # 제안가 유지
+        elif q.step == Step.TERMS:  # 기본값(8/12%)이 아니라 원가 아래로 내려가는 할인율을 직접 넣는다
+            ans = Answer(question_id=q.id, values={"discount_3": 15, "discount_5": 25})
+        else:
+            ans = suggested(q)
         s = agent.answer(s.id, ans)
     assert s.question is not None and s.question.step == Step.REVIEW
     return agent, s

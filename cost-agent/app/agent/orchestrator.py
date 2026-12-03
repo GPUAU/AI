@@ -686,7 +686,7 @@ class CostAgent(SheetFlow):
     def _q_terms(self, s: AgentSession) -> Question:
         self._board(s, Step.TERMS, Status.WAITING, "할인율 입력 대기")
         self._log(s, Step.TERMS, "ask", "장기계약 할인율은 입찰 상황마다 달라 담당자에게 받습니다.")
-        defaults = {3: 15, 5: 25}
+        defaults = {3: 8, 5: 12}  # 사업기획팀 기준 약정 할인 (3년 8%, 5년 12%)
         return Question(
             id=self._qid(), step=Step.TERMS, title="장기계약 할인율을 정해 주세요",
             text="단독 입찰이면 낮게, 경쟁 입찰이면 높게 잡는 경우가 많아요. 회색 값은 예시입니다.",
