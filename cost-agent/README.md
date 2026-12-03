@@ -108,6 +108,39 @@ flowchart LR
 
 `BillDraft` 주요 필드: `lines`(줄별 분류·금액·확신도·근거), `reconciliation`(총액 대조), `cost_items`(BE로 보낼 항목), `issues`(ERROR/WARNING/INFO), `needs_review`.
 
+## 디렉터리 구조
+
+```text
+cost-agent/
+├── app/
+│   ├── main.py · jobs.py           # FastAPI 앱, 세션 시작 백그라운드 작업(/v1/agent/jobs)
+│   ├── cli.py                      # 터미널에서 청구서 한 개 매핑
+│   ├── config.py · errors.py · models.py
+│   ├── parsing.py · pdfread.py · ocr.py   # 엑셀·CSV 읽기, PDF 단어 → 줄·칸, 스캔본 서버 안 OCR
+│   ├── billmeta.py · columns.py    # 청구서 머리글(단위·기간·일할), 금액 열 역할
+│   ├── docs.py                     # 부서 문서 종류 판별, 기준표 칸 추출
+│   ├── mapping/                    # 청구서 줄 분류
+│   │   ├── rules.py                # 키워드 규칙 매퍼
+│   │   ├── llm.py · fields_llm.py  # LLM 매퍼, 가린 사본으로 칸 위치만 묻기
+│   │   └── templates.py            # 확인된 매핑을 양식별 템플릿으로 저장·재사용
+│   ├── interpret.py                # 단위·기간·1회성 해석 보정
+│   ├── validation.py               # 총액 대조·누락 검사, BE 원가 항목으로 합치기
+│   ├── service.py                  # 청구서 매핑 파이프라인
+│   ├── costsheet.py · sheetmerge.py · values.py · positions.py   # 원가 기준표, 부서 간 충돌, 단위 값, 출처 위치
+│   ├── privacy.py · tracing.py     # 외부 LLM 전 마스킹, LangSmith(가린 데이터만)
+│   ├── be_client.py · benchmarks.py   # BE 원가 계산 API 호출, 국내 GPUaaS 참고치
+│   └── agent/                      # 원가 에이전트 (LangGraph)
+│       ├── graph.py · orchestrator.py · sheetflow.py   # 그래프, 진행, 여러 부서 문서 세션
+│       ├── approval.py · market.py · sources.py        # 승인 검토(손익분기·민감도), 시장 위치, 출처 등급
+│       ├── report.py · report_html.py · polish.py      # 엑셀 근거서, HTML 승인 보고서, 문장 윤문
+│       └── verify.py               # 보고서 자동 검증 관문
+├── scripts/                        # make_*_samples.py(가상 샘플 생성), score_*.py · verify_bundles.py · eval_agent.py(채점)
+├── samples/ · samples-baseline/ · samples-detailed/   # 가상 청구서와 정답지
+├── samples-depts/ · samples-bundles/                  # 8개 부서 문서, 정상(A)·오류(B) 묶음
+├── tests/                          # pytest
+├── k8s/cost-agent.yaml · Dockerfile · pyproject.toml
+```
+
 ## 5. 실행
 
 ```bash

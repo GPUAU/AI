@@ -1,7 +1,23 @@
 # GPUAU AI
 
 GPU 공개 가격을 수집·적재하고, 그 데이터를 AI Agent로 조회하는 레포다.
+부서 문서·청구서를 읽어 원가를 검토하는 원가 검토 에이전트(cost-agent)도 여기에 있다.
 컴포넌트마다 의존성과 실행 환경을 따로 가진다.
+
+> 서비스 전체 개요·아키텍처·팀 구성은 [GPUAU 조직 README](https://github.com/GPUAU)를 참고한다.
+
+```mermaid
+flowchart LR
+  SRC[사업자 공개 가격<br/>AWS·Azure·Oracle·Nebius 등] --> COL[collector]
+  AF[airflow DAG] -->|일정·재시도·알림| COL
+  COL --> DB[(PostgreSQL<br/>ERD 스키마)]
+  DB -->|agent 조회용 뷰| QA[query-agent]
+  DB --> BE[GPUAU/BE]
+  CA[cost-agent] -->|원가 계산 API| BE
+  FE[GPUAU/FE] -->|/query| QA
+  FE -->|/agent| CA
+  FE -->|/api/v1| BE
+```
 
 | 폴더 | 역할 | 배포 단위 |
 | --- | --- | --- |
@@ -11,6 +27,38 @@ GPU 공개 가격을 수집·적재하고, 그 데이터를 AI Agent로 조회�
 | [`query-agent/`](query-agent/) | 가격 질문 챗봇. 질문을 SQL로 바꿔 조회용 뷰에서 답한다 (FastAPI + LangGraph + MCP) | 자체 이미지 |
 | [`k8s/airflow/`](k8s/airflow/) | Airflow 매니페스트(EKS). cost-agent·query-agent 매니페스트는 각 폴더의 `k8s/` | — |
 | [`docs/`](docs/) | ERD 기준 문서, 수집 원천·이용 조건, query-agent 설계·평가 | — |
+
+## 디렉터리 구조
+
+```text
+AI/
+├── collector/                  # 공개 가격 수집·적재, ERD 스키마 소유
+│   ├── src/gpu_collector/
+│   │   ├── sql/                # ddl.sql · seed.sql · agent_views.sql(query-agent용 뷰)
+│   │   ├── erd/                # 수집 명령(__main__.py), 적재 공통(db.py)
+│   │   │   └── aws/ azure/ oracle/ nebius/ verda/ scaleway/ hyperstack/ fx/   # 사업자별 수집·백필
+│   │   └── fetch.py · normalize.py · aws_offer.py …   # HTTP 조회, 단위 환산, 가격 파일 파서
+│   └── tests/
+├── airflow/                    # 수집 일정·재시도·Slack 알림
+│   ├── dags/                   # gpu_collect.py(DAG), common.py
+│   ├── compose.yaml · Dockerfile
+│   └── tests/
+├── cost-agent/                 # 원가 검토 에이전트 (FastAPI + LangGraph)
+│   ├── app/                    # 문서 읽기·OCR, 청구서 매핑, 검증, 마스킹, 에이전트, 보고서
+│   ├── scripts/                # 샘플 생성·채점
+│   ├── samples*/               # 가상 청구서·부서 문서 묶음과 정답지
+│   └── tests/ · k8s/ · Dockerfile
+├── query-agent/                # 가격 질의 챗봇 (FastAPI + LangGraph + MCP, text-to-SQL)
+│   ├── app/                    # 그래프, SQL 검증, 템플릿 RAG, MCP 서버, 평가
+│   ├── sql/ · eval/ · scripts/
+│   └── tests/ · k8s/ · Dockerfile
+├── k8s/airflow/                # Airflow EKS 매니페스트
+├── docs/                       # ERD, 수집 원천·이용 조건, query-agent 설계·평가
+├── docker-compose.yml          # 로컬 PostgreSQL 18 + pgvector (127.0.0.1:5435)
+└── .github/workflows/          # 컴포넌트별 배포 워크플로
+```
+
+컴포넌트별 상세 구조와 실행 방법은 각 폴더의 README에 있다.
 
 ## 컴포넌트 규칙
 

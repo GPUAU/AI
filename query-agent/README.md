@@ -2,6 +2,29 @@
 
 GPU 가격 질문을 SQL로 바꿔 답하는 챗봇. 설계는 [docs/query-agent-architecture.md](../docs/query-agent-architecture.md), 평가는 [docs/query-agent-evaluation.md](../docs/query-agent-evaluation.md).
 
+## 디렉터리 구조
+
+```text
+query-agent/
+├── app/
+│   ├── main.py · agent.py · cli.py # FastAPI(SSE) API, 질문 한 턴 실행, 개발용 CLI
+│   ├── graph.py · prompts.py · llm.py   # LangGraph 질문 처리 그래프, 노드별 지시문, OpenAI 호출
+│   ├── mcp_server.py · tools.py    # MCP 서버(stdio)와 그래프가 부르는 통로
+│   ├── sqlguard.py · sqlfacts.py   # SQL 검증, SQL에서 적용 조건 추출
+│   ├── templates.py · template_admin.py   # 쿼리 템플릿(임베딩 검색·저장), 승인 관리
+│   ├── db.py · schema_doc.py       # 읽기 전용 조회, LLM용 스키마 설명서
+│   ├── sensitive.py · sessions.py  # 민감 입력 차단, 대화 30분 유지
+│   ├── evaluate.py · eval_review.py · eval_diff.py · eval_langsmith.py   # 평가·회귀 시험·비교
+│   └── config.py · errors.py · tracing.py
+├── sql/query_agent.sql             # 템플릿 스키마
+├── eval/questions.yaml             # 평가 문항
+├── scripts/mcp-eks.sh              # EKS Pod 안 읽기 전용 MCP 서버 연결
+├── tests/                          # pytest
+├── k8s/query-agent.yaml · Dockerfile · pyproject.toml · uv.lock
+```
+
+로컬에서 cost-agent와 함께 띄울 때는 포트가 겹치지 않게 `--port 8001`처럼 다른 포트를 쓴다.
+
 ## 실행
 
 ```bash
