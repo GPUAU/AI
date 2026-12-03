@@ -1,5 +1,5 @@
 -- query-agent 쿼리 템플릿 저장소. agent 스키마(LLM이 조회하는 공개 뷰)와 나눈다.
--- run_query는 search_path=agent에 공개 뷰 4개만 허용하므로 LLM이 이 테이블을 읽지 못한다.
+-- run_query는 search_path=agent에 공개 뷰만 허용하므로 LLM이 이 테이블을 읽지 못한다.
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE SCHEMA IF NOT EXISTS query_agent;
 

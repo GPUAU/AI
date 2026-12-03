@@ -10,7 +10,8 @@ uv sync --extra dev
 uv run python -m app.template_admin init          # 템플릿 테이블(처음 한 번)
 uv run uvicorn app.main:create_app --factory --port 8000
 uv run python -m app.cli "미국 H100 온디맨드 최저가" "B200은?"   # 서버 없이 대화
-uv run --extra dev python -m app.evaluate         # 평가(코드 비교는 EMBEDDING_MODEL= 로 템플릿 끄고)
+uv run --extra dev python -m app.evaluate         # 평가(코드 비교는 EMBEDDING_MODEL= 로 템플릿 끄고, 결과 검토 끄기는 SQL_REVIEW=off)
+uv run python -m app.eval_review                  # 결과 검토 회귀 시험(틀린 SQL은 잡고 맞는 SQL은 통과시키는지)
 uv run pytest -q
 ```
 
@@ -24,9 +25,10 @@ LangSmith 키가 있으면 평가가 LangSmith 실험(Experiment)으로 기록�
 uv run python -m app.evaluate --label "P2 전"
 uv run python -m app.evaluate --only q02,q08 --local
 uv run python -m app.eval_diff 20261203-101500 20261203-113000
+REVIEW_MODEL=gpt-6.2-sol uv run python -m app.eval_review   # 검토 모델·지시문을 바꿀 때
 ```
 
-- `--label`은 실험 이름 앞부분, `--local`은 LangSmith에 기록하지 않는다. `eval_diff`는 두 실행(eval/results의 id)에서 문항별로 바뀐 것을 보여 준다.
+- `--label`은 실험 이름 앞부분, `--local`은 LangSmith에 기록하지 않는다. `eval_diff`는 두 실행(eval/results의 id)에서 문항별로 바뀐 것을 보여 준다. `eval_review`는 SQL을 고정해 넣고 결과 검토만 실제 LLM으로 돌린다(평가셋에는 SQL이 명백히 틀리는 문항이 거의 없어 검토 효과를 따로 잰다).
 - 화면: LangSmith → Datasets & Experiments → `query-agent-eval` → Experiments. 실험 두 개를 골라 Compare.
 - 지금 가격 대상이 0개인 DB(48시간 지난 덤프)면 평가가 시작하지 않는다. 비교할 두 실행은 같은 덤프로 만료 전에 돌린다.
 - 지표 뜻은 [평가 문서](../docs/query-agent-evaluation.md) "계측", 시험 종류와 비교 규칙은 [테스트 절차](../docs/query-agent-eval-process.md).
@@ -55,15 +57,16 @@ QUERY_DATABASE_URL=$U uv run python -m app.template_admin views && QUERY_DATABAS
 | type | 내용 |
 | --- | --- |
 | `start` | `thread_id`(다음 질문에 보냄), `stream_id`, `new_thread`, `expired`(보낸 대화가 만료돼 새로 시작) |
-| `step` | `node`, `label`(질문 이해 → 템플릿 찾기 → 뷰 고르기 → SQL 만들기 → SQL 검사 → 조회 → 답변 쓰기) |
+| `step` | `node`, `label`(질문 이해 → 템플릿 찾기 → 뷰 고르기 → SQL 만들기 → SQL 검사 → 조회 → 결과 검토 → 답변 쓰기). SQL을 다시 만들면 `node: retry`(SQL 다시 만들기) |
 | `template` | 맞은 템플릿 `id`, `similarity` |
 | `sql` | 실행한 SQL |
 | `result` | `columns`, `rows`(최대 100), `row_count`, `truncated` |
 | `token` | 답변 조각 `text` |
-| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(SQL 생성 LLM이 쓴 기준), `conditions`(SQL에서 코드로 뽑은 적용 조건·주의·데이터에 없는 값), `row_count`, `truncated`, `sources`(출처 `provider`·`source_type`·`url`·`collected_from`·`collected_to`·`offers`, 최대 20), `collected_at`(`min`·`max`, UTC), `sources_truncated`. 현재 가격표 뷰만 쓴 답에만 붙는다(이력·사라진 오퍼·0건·되묻기·거절이면 빈 목록과 null) |
+| `metadata` | `route`(sql·clarify·reject·blocked), `path`(template·generated), `notes`(SQL 생성 LLM이 쓴 기준), `conditions`(SQL에서 코드로 뽑은 적용 조건·주의·데이터에 없는 값), `row_count`, `truncated`, `sources`(사업자당 한 줄, 최대 20. 필드는 아래), `collected_at`(`min`·`max`, UTC), `sources_truncated`. 현재 가격표 뷰만 쓴 답에만 붙는다(이력·사라진 오퍼·공개 상태·0건·되묻기·거절이면 빈 목록과 null) |
 | `done` | `route`, `answer`(전체 답변. 되묻기·거절은 token 없이 여기만) |
 | `error` | `code`, `message`(사용자 문구) |
 
+- `metadata.sources` 한 줄: `provider`, `url`(공식 가격 페이지. 모르는 사업자는 수집 주소), `source_type`(`official_page`, 수집 주소를 쓴 줄은 수집 종류), `collected_via`(수집 종류 목록), `api_urls`(실제 수집 주소), `collected_from`·`collected_to`, `offers`.
 - 모르는 type은 무시한다. 15초마다 `: keepalive` 주석이 온다.
 - 요청 검증 실패는 HTTP 422 `{isSuccess, code, message}`(BE와 같은 모양).
 - 대화는 서버 메모리에 30분. 재시작·만료되면 `start.expired = true`로 새 대화가 된다.
@@ -102,7 +105,7 @@ docker run --rm -p 8000:8000 -e OPENAI_API_KEY -e OPENAI_MODEL -e EMBEDDING_MODE
 
 되돌리기: 앱은 `kubectl -n u1-3 rollout undo deployment/query-agent`. DB는 새로 만든 스키마만 지우면 된다(`DROP SCHEMA agent, agent_internal, query_agent CASCADE`, public·airflow는 그대로).
 
-템플릿 운영: 새로 만든 SQL로 답하면 템플릿이 `query_agent.sql_template`에 `pending`으로 쌓인다. 검색은 `approved`만 쓰므로 사람이 보고 승인한다(바로 반영, 재시작 불필요). 알림·자동 승인은 아직 없다.
+템플릿 운영: 새로 만든 SQL로 답하면 템플릿이 `query_agent.sql_template`에 `pending`으로 쌓인다(결과 검토 미달로 주의가 붙은 턴은 저장하지 않음). 검색은 `approved`만 쓰므로 사람이 보고 승인한다(바로 반영, 재시작 불필요). 알림·자동 승인은 아직 없다.
 
 ```bash
 kubectl exec -n u1-3 deploy/query-agent -- python -m app.template_admin list --status pending
