@@ -151,7 +151,7 @@ def test_gold_sql_passes():
     # 평가 데이터셋의 정답 SQL은 모두 통과해야 한다(규칙이 정상 질문을 막지 않는지)
     items = [it for it in yaml.safe_load(EVAL.read_text(encoding="utf-8")) if it.get("gold_sql")]
     failed = {it["id"]: validate_sql(it["gold_sql"]).message for it in items if not validate_sql(it["gold_sql"]).ok}
-    assert len(items) == 29 and not failed  # sql 28 + q33(거절 대신 뷰로 답할 때)
+    assert len(items) == 32 and not failed  # sql 31 + q33(거절 대신 뷰로 답할 때)
 
 
 def test_views_in_template_with_placeholders():

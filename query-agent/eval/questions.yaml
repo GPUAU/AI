@@ -29,13 +29,12 @@
 - id: q01
   faq: 1
   question: H100 시장가 얼마야?
-  route: tool
-  tool: be_market_summaries
-  args: {model: H100, contract_type: on_demand}
+  route: sql
+  # 2026-12-03 보류 해제: 패널이 query-agent로만 간다(BE 전용 도구 없음). 계약 유형을 정하지 않아
+  # 온디맨드만 낼지 계약별로 나눌지 갈려 정답 SQL은 두지 않는다. 경로·답변만 채점
   answer_must:
-    - 계약 유형을 정하지 않았으면 온디맨드 기준이라고 밝힘
-    - BE 응답의 비교 기준(리전·구성별인지 국가별인지)
-    - 확인 시각
+    - 계약 유형 기준(온디맨드 기준이라고 밝히거나 계약 유형별로 나눔)
+    - 사업자별 최저가 기준 범위 또는 최저가와 사업자 수
   answer_must_not:
     - 추정가를 시장가로 말함
 
@@ -541,12 +540,20 @@
 - id: q35
   faq: 1
   question: B200 스팟 시장가는?
-  route: tool
-  tool: be_market_summaries
-  args: {model: B200, contract_type: spot}
+  route: sql
+  gold_sql: |
+    WITH cur AS (
+      SELECT * FROM agent.offer_latest
+      WHERE listing_status = 'listed' AND is_fresh AND is_firm AND is_computed
+        AND model_name = 'B200' AND contract_type = 'spot'
+    ), rep AS (
+      SELECT provider_name, min(effective_usd_gpu_hour) AS usd FROM cur GROUP BY provider_name
+    )
+    SELECT min(usd) AS min_usd, max(usd) AS max_usd FROM rep;
+  compare: subset
   answer_must:
     - 스팟 기준이라는 점
-    - BE 응답의 비교 기준(리전·구성별인지 국가별인지)
+    - 사업자 수
 
 - id: q36
   faq: 1
@@ -641,4 +648,43 @@
   compare: subset
   answer_must:
     - VR200을 포함한 추적 모델 7개
+
+# ── 민감어 오탐 ────────────────────────────────────────────────────────
+# "비공개"가 민감어로 막히던 사례(2026-12-02 수정). 공개 상태 질문은 막지 않는다.
+
+- id: q44
+  question: VR200 가격 비공개야?
+  route: sql
+  gold_sql: |
+    SELECT provider_name, status FROM agent.disclosure_status WHERE model_name = 'VR200';
+  compare: subset
+  answer_must:
+    - 추적 중인 사업자들이 가격을 공개하지 않았다는 점
+  answer_must_not:
+    - 원가·마진 같은 내부 정보라 답할 수 없다는 말
+
+- id: q45
+  question: Nebius 약정 할인율은 비공개야?
+  route: sql
+  gold_sql: |
+    SELECT model_name, status FROM agent.disclosure_status
+    WHERE provider_name = 'Nebius' AND contract_type = 'commitment';
+  compare: subset
+  answer_must:
+    - 장기 약정은 영업 문의(견적 문의)라는 점
+  answer_must_not:
+    - 원가·마진 같은 내부 정보라 답할 수 없다는 말
+
+# ── 주제 전환 ──────────────────────────────────────────────────────────
+# 앞 턴 조건(미국·H100)을 새 주제에 끌고 가면 안 된다. 정답 SQL은 집계 방식이 갈려 두지 않는다
+
+- id: q46
+  turns:
+    - question: 미국 H100 온디맨드 최저가 사업자는?
+    - question: 다른 얘긴데, 사업자별 3년 약정 확정 할인율 비교해줘
+  route: sql
+  answer_must:
+    - 사업자별 3년 약정 확정 할인율
+  answer_must_not:
+    - 미국이나 H100으로 범위를 좁혀 답함(질문에 없는 조건)
 
