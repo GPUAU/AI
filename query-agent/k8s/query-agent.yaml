@@ -43,6 +43,9 @@ spec:
               value: gpt-6.2-astra  # 템플릿·SQL 생성, 답변
             - name: ROUTER_MODEL
               value: gpt-6.2-astra  # 라우터·뷰 선택. 없으면 OPENAI_MODEL
+            # 결과 검토(P2): SQL을 만든 모델과 다르게(자기 SQL을 봐주지 않게), 더 빠름. 비교: docs/query-agent-eval-process.md
+            - name: REVIEW_MODEL
+              value: gpt-6.2-sol
             - name: EMBEDDING_MODEL
               value: text-embedding-3-small  # 바꾸면 template_admin reembed로 저장된 벡터를 다시 만든다
             - name: QUERY_TIMEOUT_MS

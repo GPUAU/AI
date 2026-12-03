@@ -63,6 +63,7 @@ class LLMSettings:
     api_key: str
     model: str  # 기본: 템플릿·SQL 생성, 답변
     router_model: str  # 라우터·뷰 선택(짧은 판단). 없으면 model
+    review_model: str = ""  # 결과 검토(P2). 없으면 model. SQL을 만든 모델과 다르게 두면 자기 SQL을 봐주는 편향이 준다
     timeout: float = 60.0
 
     @classmethod
@@ -76,4 +77,5 @@ class LLMSettings:
         model = os.environ["OPENAI_MODEL"]
         return cls(api_key=os.environ["OPENAI_API_KEY"], model=model,
                    router_model=os.getenv("ROUTER_MODEL") or model,
+                   review_model=os.getenv("REVIEW_MODEL") or model,
                    timeout=float(os.getenv("LLM_TIMEOUT", "60")))

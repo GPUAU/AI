@@ -1,6 +1,6 @@
-# query-agent 아키텍처 (초안)
+# query-agent 아키텍처
 
-2026-11-29 기준 검토안. 확정 전. 이슈 #90.
+2026-11-29 검토안으로 시작해 운영 반영(2026-11-30~)까지 고쳐 왔다. 이슈 #90. 코드가 실제로 도는 순서는 [코드 흐름](query-agent-code-flow.md).
 구성은 수업 자료(AI Agent Capstone)의 "시스템 경계 핵심 결정 Q1~Q4"를 따른다. 각 결정은 선택지와 근거, 바꾸는 조건을 함께 적는다.
 
 ## 목적
@@ -11,6 +11,17 @@
 - 지금은 모든 질문을 Text-to-SQL(agent 뷰)로 답한다. 정해진 질문을 검증된 도구(BE API)로 답하는 경로는 보류했다(Q1).
 - 1차 화면은 서비스 안 웹 챗봇. Slack은 나중.
 - LLM과 임베딩은 OpenAI API(키 하나). 노드별 모델은 설정으로 둔다.
+
+## 형태: 워크플로우 (에이전트 아님)
+
+이름은 query-agent지만 LangGraph로 만든 **Text-to-SQL 워크플로우**다. 실행 경로를 코드가 미리 정하고, LLM은 정해진 자리에서 정해진 일만 한다.
+
+- 노드 순서와 엣지가 고정이다. LLM이 도구를 고르거나 반복을 정하지 않는다(ReAct 아님).
+- LLM이 경로에 관여하는 곳은 라우터의 세 갈래(sql·clarify·reject)뿐이다(라우팅 패턴).
+- 재시도는 코드가 통제한다. 검증·실행 실패면 SQL 생성이나 뷰 선택으로 돌아간다. 시도는 모두 3번(재시도 2번).
+- 고정하는 이유: 데이터가 DB 하나라 경로를 고정해야 SQL 안전(검증 지점이 정해짐)과 평가 재현성을 지키기 쉽다. 물어보새 3부를 검토할 때도 ReAct로 바꾸지 않기로 했다([비교](query-agent-askbird-review.md)).
+- LangGraph를 쓰는 이유: 대화 상태 저장(체크포인터, 후속 질문 조건 이어받기), 조건부 엣지로 재시도 루프, 노드 진행·답변 토큰 스트리밍(SSE), LangSmith 노드 단위 추적.
+- 에이전트로 바꾸는 조건: 출처가 DB 밖(문서·웹 등)으로 늘어 어떤 도구를 쓸지 질문마다 달라질 때. 그때도 지금 그래프를 도구 하나로 감싸 섞는다.
 
 ## 전체 구조
 
@@ -59,8 +70,11 @@ Data           RDS  agent 뷰 · 템플릿(pgvector)            Spring BE API (�
              ▼
         [실행] ─ 오류 → SQL 생성으로 (없는 컬럼이면 스키마로) / 시간 초과 → 조건을 좁혀 달라고 안내 / DB 연결 실패 → 잠시 후 다시
                0건이고 필터 값이 오타로 보이면 있는 값을 주고 SQL 생성으로 한 번
+               0건이면 모델·사업자의 공개 상태(비공개·견적 문의 등)를 답변에 넘김
              ▼
-        [답변] (LLM, SQL에서 코드로 뽑은 조건을 기준으로) → 백그라운드: [템플릿 생성] (LLM, 실행된 SQL로) → 저장(pending)
+        [답변] (LLM, SQL에서 코드로 뽑은 조건을 기준으로)
+             ▼
+        [출처] (코드, lookup_sources) → 백그라운드: [템플릿 생성] (LLM, 실행된 SQL로) → 저장(pending)
 ```
 
 | 노드 (수업 흐름의 Agent) | 하는 일 | 방식 |
@@ -72,6 +86,7 @@ Data           RDS  agent 뷰 · 템플릿(pgvector)            Spring BE API (�
 | 검증 | 규칙 검사. 실패하면 DB에 가지 않고 SQL 생성으로 | 코드, 도구 `validate_sql` |
 | 실행 | 읽기 전용 실행, 잘림 판정 | 도구 `run_query`(안에서 한 번 더 검증) |
 | 답변 | 결과와 적용 조건으로 문장 작성 | LLM |
+| 출처 | 출처 링크·수집 시각을 답 아래에 붙임. 현재 가격 뷰만 쓴 답, 데이터 있을 때만 | 코드, 도구 `lookup_sources` |
 
 스키마 노드: 템플릿이 없을 때 뷰 고르기
 
@@ -107,7 +122,7 @@ B로 시작한다. 우리 질문은 조인이 많아 C는 빠뜨릴 위험이 �
 | 가격 분포(최저~최고) | 전용 도구 또는 SQL | summaries는 그룹별 사업자 대표값의 최소·중앙값·최대를 준다. 조건을 넓힌 분포는 SQL(`agent.offer_latest`) |
 | 가장 싼 사업자 | 전용 도구: `/api/v1/market/offers`, 또는 SQL(`agent.offer_latest`) | 계약 조건을 맞춰 비교. 같은 상품이 GPU 수만 다르게 여러 행이라 사업자별 최저가로 묶는다 |
 | 지난주·지난달 대비 변동 | 전용 도구: `/api/v1/market/changes`, `/api/v1/market/price-histories` | BE 이벤트: `FIRST_OBSERVATION`·`BECAME_PUBLIC`·`PRICE_CHANGE`·`UNIT_CHANGE` |
-| 온디맨드 → 장기계약 환산, 할인율 | 상품 하나: 전용 도구 `/api/v1/market/products/{id}/contracts`(도구 안에서 사업자·상품명으로 `/offers`를 검색해 id를 찾은 뒤 호출. 후보가 여럿이면 되묻기). 여러 사업자·모델 평균: SQL(`agent.commitment_discount`, BE와 같은 규칙) | 약정 오퍼 930개(1~60개월). 할인율 가정 추정가(8,165건)는 확정가와 구분해 표시 |
+| 온디맨드 → 장기계약 환산, 할인율 | 상품 하나: 전용 도구 `/api/v1/market/products/{id}/contracts`(도구 안에서 사업자·상품명으로 `/offers`를 검색해 id를 찾은 뒤 호출. 후보가 여럿이면 되묻기). 여러 사업자·모델 평균: SQL(`agent.commitment_discount`, BE와 같은 규칙) | 약정 오퍼 1,080개(1~60개월, 12-03). 할인율 가정 추정가(8,165건)는 확정가와 구분해 표시 |
 | 지난주 가격표에서 사라진 상품 | SQL(`agent.offer_disappeared`) | BE changes에 "사라짐" 이벤트가 없다. 정의는 아래 조회용 뷰 참고. 단종 여부는 DB로 알 수 없어 "가격표에서 빠짐"까지만 답한다 |
 | [모델] 고객 제안가와 이유 | 시장가 범위 기반 참고가만 답하고, 정식 제안가는 원가 계산(cost-agent 화면)으로 안내 | 제안가는 원가 입력이 필요하다(BE `/api/v1/cost-simulations`, cost-agent). 챗봇은 원가를 받지 않는다 |
 | 전기료·메모리 가격 변동 뒤 GPU 임대가 반응(상관) | 거절(데이터 범위 밖) | DB에 전기료·메모리 가격이 없다. 2차 후보: 수집 대상 추가(메모리 가격 지수는 유료·약관 확인 필요), 상관 계산은 코드가 한다 |
@@ -169,7 +184,7 @@ MCP 구성 요소 (Resource / Tool / Prompt)
 | 개발자용 분석 템플릿(예: GPU 가격 비교) — 미구현 | Prompt | 사용자가 골라 부르는 템플릿 |
 
 - 챗봇의 SQL 생성 지시문은 MCP Prompt가 아니라 에이전트 레포에 둔다. MCP Prompt는 사용자가 부르는 것이고, 프롬프트 버전 실험을 한 곳에서 하기 위해서다.
-- 도구 설명은 "X를 한다"가 아니라 "Z 상황에서 X를 한다"로 쓰고, 입력 필드마다 `Field(description=...)`을 붙인다. MCP Inspector 체크리스트로 점검한다.
+- 도구 설명은 "X를 한다"가 아니라 "Z 상황에서 X를 한다"로 쓰고, 입력 설명도 docstring에 같이 쓴다. MCP Inspector로 점검한다.
 - 챗봇용 서버는 앱 시작(lifespan) 때 한 번 띄워 유지한다. 죽으면 `/health`가 503을 내고 k8s가 Pod째 다시 띄운다(자식만 따로 살리지 않는다). exec로 뜬 서버는 stdin이 닫히면 바로 끝낸다.
 - 한 서버에 여러 요청이 동시에 온다. 서버 안 DB 호출은 async(psycopg `AsyncConnectionPool`)로 해서 느린 쿼리 하나가 다른 요청을 막지 않게 한다.
 - 참고 사례: https://jnh99.tistory.com/8 (서비스는 인-프로세스 `call_tool`, Claude Desktop은 stdio). 그 글의 약점(SELECT 문자열 검사만, 권한 분리 없음, 템플릿 재사용 없음)을 보완한다.
@@ -201,24 +216,11 @@ MCP 구성 요소 (Resource / Tool / Prompt)
 - 후속 질문("그럼 Azure는?")은 이전 조건과 합쳐 다시 쓴다. 대화는 최근 20건만 남기고, 라우터에는 최근 메시지 6개를 넣되 지난 턴은 300자로 자른다(요약은 하지 않음). 쿼리 결과 원본은 State에 남기지 않는다.
 - 같은 대화는 순서대로 처리한다. Pod가 1개라 대화 ID별 `asyncio.Lock`으로 충분하다.
 
-State 필드(초안)
+State 필드는 `query-agent/app/graph.py`의 `QState`가 기준이다.
 
-```python
-class QState(TypedDict, total=False):
-    messages: list            # 대화(최근 20건)
-    context: dict             # 누적 조건: model, provider, contract_type, months, aggregate ... (라우터가 구조화 출력으로 뽑음)
-    question: str             # 후속 질문을 context와 합쳐 다시 쓴 질문
-    route: str                # sql | clarify | reject (tool은 보류)
-    template: dict | None     # 검색된 approved 템플릿 또는 새로 만든 템플릿
-    selected_views: list[str] # 스키마 노드가 고른 뷰(검증에서 '선택 안 한 뷰 참조' 판별)
-    sql: str | None
-    errors: list[str]         # 검증·실행 오류(재생성 입력)
-    attempts: int
-    result: dict | None       # 행(최대 101), 잘림 여부, 표본 수, 수집 시각 범위
-    answer: str | None
-```
-
-`messages`·`context`만 다음 질문으로 넘긴다. 질문이 들어올 때 이번 턴 필드(`route`·`template`·`selected_views`·`sql`·`errors`·`attempts`)를 초기화하고, 턴이 끝날 때(답변·되묻기·거절·재시도 초과 어느 쪽이든) `result`를 비운다.
+- 다음 질문으로 넘기는 것은 `messages`(최근 20건)와 `context`(라우터가 뽑은 누적 조건)뿐이다.
+- 질문이 들어오면 이번 턴 필드(`TURN_FIELDS`: route·template·selected_views·sql·errors·attempts 등)를 초기화한다.
+- 턴이 끝나면(답변·되묻기·거절·재시도 초과 어느 쪽이든) `finish`가 `result`·출처·공개 상태를 비운다. 체크포인트는 턴 끝에만 남겨(`durability="exit"`) 조회 결과가 대화 메모리에 남지 않는다.
 
 ## Q4. 에러는 어디서 어떻게 처리하는가
 
@@ -274,9 +276,9 @@ RDS 현황 (2026-11-29 확인)
 - `public` 테이블 17개(컬럼 154, FK 29). Airflow 메타는 `airflow` 스키마. pgvector 0.8.1 설치됨. 테이블·컬럼 주석이 없어 LLM용 스키마 설명서는 따로 쓴다.
 - 로컬 개발 DB(도커 `gpuau-ai-db`, 127.0.0.1:5435)는 `pgvector/pgvector:pg18`(PostgreSQL 18.7, pgvector 0.8.7)이다. 지금 쓰는 DB는 `gpu_erd_rds_20261201`(2026-12-01 RDS `public` 덤프, agent 뷰·템플릿 테이블 적용). 11-29 덤프의 `gpu_erd`는 평가 템플릿과 함께 보관. 스키마는 RDS(18.3)와 같다. 갱신 방법은 `query-agent/README.md` "로컬 테스트 DB".
 - 가격 하나의 경로: `provider`·`gpu_model` → `product`(사양·리전) → `offer`(계약 조건) → `price_observation`(수집 시점) → `price_normalization`(USD/GPU·시간) → `krw_conversion`(원화). 조인 5~6번이라 뷰가 사실상 필수다.
-- 규모: 사업자 7, GPU 모델 7, 제품 274, 오퍼 1,400(약정 930·온디맨드 245·스팟 225), 관측 약 6만 건(2023-07-28~).
+- 규모(2026-12-03 덤프): 사업자 7, GPU 모델 7, 제품 304, 오퍼 1,610(약정 1,080·온디맨드 275·스팟 255), 관측 약 6.8만 건(2023-07-28~).
 
-조회용 뷰 (#26 확정, `collector/src/gpu_collector/sql/agent_views.sql`. RDS 적용은 첫 배포 뒤 `template_admin views`)
+조회용 뷰 (#26 확정, `collector/src/gpu_collector/sql/agent_views.sql`. RDS 적용 완료(공개 상태 뷰는 12-02). 바꿀 때는 Pod에서 `template_admin views`)
 
 | 뷰 | 한 행 | 용도 |
 | --- | --- | --- |
@@ -360,23 +362,16 @@ RDS 현황 (2026-11-29 확인)
 
 ## 화면
 
-연결(2026-11-30 운영 반영, FE #75·#76)
+연결(2026-11-30 운영 반영 FE #75·#76, 2026-12-02 FE #112로 변경)
 
 - FE nginx가 `/query/*`를 query-agent Service로 넘긴다(`deploy/nginx/default.conf.template`). SSE라 버퍼링·캐시를 끄고 앱의 `X-Accel-Buffering: no`를 앞단 Ingress까지 넘긴다(`proxy_pass_header`). 읽기 120초(앱이 15초마다 keepalive).
 - 인증은 FE Ingress(IP 허용 목록 + 팀 Basic Auth).
-- 화면은 새로 만들지 않고 기존 가격 Copilot 패널(사이드 패널·`index-erd.html`)에 붙였다. 패널은 BE 규칙 기반 조회(`/api/v1/agent-messages`)를 먼저 하고, BE가 범위 밖이라 되묻는 질문만 query-agent로 넘긴다.
-
-| BE 응답 | 처리 |
-| --- | --- |
-| `ANSWERED`, `NO_DATA` | BE 답(즉시) |
-| `NEEDS_CLARIFICATION` + 이유가 `modelId`(모델 없음)뿐 | BE 되묻기. query-agent도 똑같이 되묻는다 |
-| `NEEDS_CLARIFICATION` + 그 밖의 이유(`intent`·`contractType`·`countryCode`·`currency`·`providerIds`·`systemType`·`gpuCount` 등) | query-agent(진행 단계 → 토큰 스트리밍 → 출처·수집 시각) |
-| 민감 입력 오류 | BE 차단, 넘기지 않음 |
-
-- 근거: BE `AgentMessageService`의 되묻기 15곳. BE가 되묻는 이유를 바꾸면 넘김도 바뀐다(새 이유는 기본으로 넘어간다).
-- 대화: BE는 `sessionId`, query-agent는 `thread_id`로 따로 기억한다. 한 번 넘어간 대화는 '새 대화' 전까지 query-agent로 보내고, 처음 넘길 때 BE가 답한 직전 질문을 붙인다(차단된 질문 제외, 1000자 안).
-- query-agent가 실패하면 BE 되묻기 답과 "AI 분석을 사용할 수 없어 기본 조회 결과" 안내를 보여 준다.
-- 코드: FE `query-agent-client.js`(판단·SSE·마크다운·출처), `spring-copilot.js`(넘김 분기). 예시 카드는 BE가 답하는 질문이라 그대로 즉시 답한다.
+- 화면은 새로 만들지 않고 기존 가격 Copilot 패널(사이드 패널·`index-erd.html`)에 붙였다. 패널 질문은 모두 query-agent로 간다.
+- 처음(#76)엔 BE 규칙 기반 조회(`/api/v1/agent-messages`)를 먼저 하고 BE가 범위 밖이라 되묻는 질문만 넘겼다. BE는 온디맨드·USD·모델 하나만 답해 범위 안 질문도 "가격 미확보"처럼 답하는 경우가 있었고, BE 대조 검사([평가](query-agent-evaluation.md) "BE 대조 검사")에서 같은 질문의 답이 같아 #112에서 넘김을 없앴다.
+- BE `agent-messages`와 spring-analysis `askPrice`는 지우지 않았다(BE 팀 코드). 패널이 부르지 않을 뿐이다.
+- 대화는 query-agent `thread_id` 하나로 기억한다. '새 대화'를 누르면 버린다.
+- query-agent가 실패하면 패널이 오류 문구를 보여 준다. BE로 대신 답하는 폴백은 두지 않았다(필요해지면 추가).
+- 코드: FE `query-agent-client.js`(SSE·마크다운·출처), `spring-copilot.js`(패널).
 - 출처·수집 시각은 코드가 붙이고(`metadata.sources`·`collected_at`) 패널이 답 아래에 보여 준다. `metadata.notes`(적용 기준)는 SQL 생성 LLM이 쓰며 패널에는 아직 표시하지 않는다(답변 끝 "기준: …" 문장으로 대신).
 - Slack(나중): query-agent 안에 Socket Mode 봇을 두고 같은 그래프를 부른다. Ingress 변경 없음. 스레드 ID를 대화 ID로 쓴다.
 
@@ -425,11 +420,9 @@ RDS 현황 (2026-11-29 확인)
 - 코드 점검(2026-12-01)에서 나온 문제와 우선순위(P0~P3): [query-agent-code-flow.md](query-agent-code-flow.md) "점검에서 나온 문제"·"의미 검증"
 - 물어보새(우아한형제들) 비교와 수용 순서: [query-agent-askbird-review.md](query-agent-askbird-review.md)
 - 나중에 운영 요청: 읽기 전용 역할
-- 이슈 #26: 확정(2026-11-30). 첫 배포 뒤 RDS에 적용(`template_admin views`). 데이터가 쌓이면 `price_history`·`agent_internal.offer_listing` 인덱스 검토
+- 데이터가 쌓이면 `price_history`·`agent_internal.offer_listing` 인덱스 검토(#26)
 - 템플릿 승인 운영 검토: `pending`이 쌓이면 Slack 알림, 평가를 통과한 것만 자동 승인(`approve-from-eval`을 운영 DB에 쓰는 방법). 지금은 사람이 `template_admin`으로 본다
-- 평가에 BE 대조 검사 추가: BE API로도 답할 수 있는 문항은 BE 응답과 챗봇 답을 비교한다(어긋나면 전용 도구 재검토, Q1)
 - BE 요청: `/api/v1/market/summaries`에 국가 단위 비교(`comparisonType=SAME_COUNTRY`) 추가, Oracle(국가 없음) 처리
-- 넘어간 질문의 체감 지연(15~25초) 줄이기: 템플릿 의도 키, 결과가 많을 때 답변 단계 단축(트러블슈팅 "배포·운영")
-- BE 담당자와 넘김 규칙 공유(`clarificationFields`)
+- 체감 지연(15~25초) 줄이기: 템플릿 의도 키, 결과가 많을 때 답변 단계 단축(트러블슈팅 "배포·운영")
 - 웹 검색 넣을지 결정(넣으면 2C 전환 조건 검토)
 - Slack 앱 생성 권한(나중)

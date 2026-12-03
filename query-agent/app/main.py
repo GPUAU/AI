@@ -35,7 +35,7 @@ log = logging.getLogger("query-agent")
 HEARTBEAT_SECONDS = 15  # 프록시가 유휴 연결을 끊지 않게
 STEP_LABELS = {"router": "질문 이해", "template_search": "템플릿 찾기", "schema": "뷰 고르기",
                "make_sql": "SQL 만들기", "validate": "SQL 검사",
-               "execute": "조회", "answer": "답변 쓰기"}
+               "execute": "조회", "review": "결과 검토", "answer": "답변 쓰기"}
 
 
 class Message(BaseModel):
