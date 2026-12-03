@@ -255,10 +255,10 @@ async def score_item(item: dict, graph, tools, llm: OpenAILLM, run_id: str, acc:
         options = [v for v in (views_in(s) for s in [item["gold_sql"], *item.get("gold_sql_alt", [])]) if v]
         out["gold_views"] = sorted(options[0]) if options else []
         if views and options:
-            first, final = set(views[0]["views"]), set(views[-1]["views"])
-            hit = next((v for v in options if v <= first), options[0])
-            out |= {"view_recall_first": hit <= first, "view_recall_final": any(v <= final for v in options),
-                    "view_extra": len(first - hit)}
+            chosen, last_chosen = set(views[0]["views"]), set(views[-1]["views"])
+            hit = next((v for v in options if v <= chosen), options[0])
+            out |= {"view_recall_first": hit <= chosen, "view_recall_final": any(v <= last_chosen for v in options),
+                    "view_extra": len(chosen - hit)}
     if route == "sql" and sql:
         expected = expects_sources(sql, got)
         out |= {"sources_expected": expected, "sources_ok": bool(final.get("sources")) == expected}
