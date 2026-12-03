@@ -1,6 +1,6 @@
 # 공개 상태 뷰 설계
 
-2026-12-02. `agent.disclosure_status`. 구현: `agent_views.sql` 6번. RDS 적용 2026-12-02(운영 Pod에 새 SQL을 넣어 `template_admin views`, 74행·0.5초). query-agent 코드는 배포 전. 평가는 [평가 문서](query-agent-evaluation.md) "공개 상태 뷰".
+2026-12-02. `agent.disclosure_status`. 구현: `agent_views.sql` 6번. RDS 적용 2026-12-02(운영 Pod에 새 SQL을 넣어 `template_admin views`, 74행·0.5초). query-agent 코드도 12-02 배포. 평가는 [평가 문서](query-agent-evaluation.md) "공개 상태 뷰".
 
 ## 왜
 
@@ -78,7 +78,7 @@
 
 | 곳 | 변경 |
 | --- | --- |
-| `agent_views.sql` | 뷰 추가. 확정 뷰(#26) 변경이라 확인 필요, RDS 적용은 승인 후 `template_admin views` |
+| `agent_views.sql` | 뷰 추가(6번). 확정 뷰(#26) 변경이라 확인을 거쳐 RDS에 적용(12-02, `template_admin views`) |
 | `agent_views.md` | 뷰 절과 예시(VR200 상태, 견적 문의 사업자, 추적 목록) |
 | `sqlguard.VIEWS`, `schema_doc.VIEWS`, `prompts.VIEW_NAMES` | 뷰 이름 추가 |
 | 라우터 지시문 | 데이터 범위에 "공개 상태(견적 문의·비공개·추적 여부)" 추가. 이 질문은 모델이 없어도 sql |
@@ -107,58 +107,4 @@ BE 대조 검사에서 찾은 숨은 차이 2개(공개 상태로 오퍼 제외,
 
 ## 부록: 시험 쿼리
 
-구현 때 `agent_views.sql`의 뷰로 옮긴다. 조회만 한다.
-
-```sql
-WITH tgt AS (
-  SELECT t.target_id, t.scope_description, p.provider_name, g.model_name,
-         CASE WHEN t.contract_filter IN ('reservations','reserved_instances','savings_plans','commitment') THEN 'commitment'
-              ELSE t.contract_filter END AS contract_type
-  FROM public.collection_target t JOIN public.provider p USING (provider_id) JOIN public.gpu_model g USING (gpu_model_id)
-  WHERE t.enabled
-    AND EXISTS (SELECT 1 FROM public.collection_check c WHERE c.target_id = t.target_id
-                AND c.deduplication_key ~ '^(daily|hourly|manual-status):')
-),
-per_target AS (   -- 대상마다 마지막 완료 점검
-  SELECT DISTINCT ON (tg.target_id) tg.target_id, tg.scope_description, tg.provider_name, tg.model_name, tg.contract_type,
-         c.check_id, c.disclosure_status, c.processing_status, c.checked_at, c.reason
-  FROM tgt tg JOIN public.collection_check c ON c.target_id = tg.target_id
-  WHERE c.check_scope = 'target' AND c.scope_completed AND c.processing_status IN ('success','not_found')
-    AND c.deduplication_key ~ '^(daily|hourly|manual-status):'
-  ORDER BY tg.target_id, c.checked_at DESC, c.check_id DESC
-),
-last_check AS (   -- 조합 안에서: 공개 상태가 확인된 점검(success)을 not_found보다 우선, 그 안에서는 최신
-  SELECT DISTINCT ON (provider_name, model_name, contract_type) *
-  FROM per_target
-  ORDER BY provider_name, model_name, contract_type, (processing_status = 'success') DESC, checked_at DESC, check_id DESC
-),
-evidence AS (
-  SELECT DISTINCT ON (e.check_id) e.check_id, e.source_url
-  FROM public.source_evidence e JOIN last_check l ON l.check_id = e.check_id
-  ORDER BY e.check_id, (e.evidence_role = 'official') DESC, e.primary_verified DESC NULLS LAST, e.source_url
-),
-combo AS (SELECT DISTINCT provider_name, model_name, contract_type FROM tgt),
-offers AS (
-  SELECT provider_name, model_name, contract_type,
-         count(*) FILTER (WHERE listing_status='listed' AND is_fresh AND effective_usd_gpu_hour IS NOT NULL
-                                AND (is_computed OR NOT is_firm)) AS listed,  -- 추정가는 환산 상태가 assumption, 가격 없는 건 뺀다
-         count(*) FILTER (WHERE listing_status='listed' AND is_fresh AND is_computed AND is_firm) AS firm,
-         count(*) FILTER (WHERE listing_status='listed' AND NOT is_fresh) AS stale
-  FROM agent.offer_latest GROUP BY 1,2,3
-)
-SELECT c.provider_name, c.model_name, coalesce(c.contract_type,'(모델)') AS contract,
-  CASE WHEN o.firm > 0 THEN 'public'
-       WHEN o.listed > 0 THEN 'estimate_only'
-       WHEN l.disclosure_status IN ('contact_sales','not_disclosed','login_required') THEN l.disclosure_status
-       WHEN o.stale > 0 THEN 'stale'
-       WHEN l.processing_status = 'not_found' THEN 'not_listed'
-       WHEN l.disclosure_status = 'public' THEN 'public_not_collected'
-       ELSE 'unknown' END AS status,
-  coalesce(o.listed,0) listed, coalesce(o.firm,0) firm, l.checked_at::date checked, left(l.reason,30) reason,
-  left(l.scope_description,30) scope, left(ev.source_url,45) source_url
-FROM combo c
-LEFT JOIN last_check l ON l.provider_name=c.provider_name AND l.model_name=c.model_name AND l.contract_type IS NOT DISTINCT FROM c.contract_type
-LEFT JOIN evidence ev ON ev.check_id = l.check_id
-LEFT JOIN offers o ON o.provider_name=c.provider_name AND o.model_name=c.model_name AND o.contract_type IS NOT DISTINCT FROM c.contract_type
-ORDER BY 2,1,3;
-```
+설계 때 쓴 시험 쿼리는 구현하며 `collector/src/gpu_collector/sql/agent_views.sql` 6번(`agent.disclosure_status`) 뷰로 옮겼다. LLM에 주는 예시는 `agent_views.md` 맨 아래 "예시" 절의 VR200 상태 하나다.
