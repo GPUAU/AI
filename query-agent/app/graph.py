@@ -125,6 +125,15 @@ def disclosure_sql(filters: dict) -> str | None:
             "ORDER BY model_name, provider_name, contract_type NULLS FIRST")
 
 
+def mixes_estimate(question: str, sql: str) -> bool:
+    """확정 할인율을 물었는데(추정은 묻지 않음) commitment_discount에서 추정(scenario)도 가져오는가.
+    discount_status를 ok로 거르지 않으면 섞인다. 코드 규칙이라 LLM 비용이 없다(평가 q08)."""
+    if "확정" not in question or "추정" in question:
+        return False
+    facts = extract(sql)
+    return "commitment_discount" in facts.views and facts.filters.get("discount_status") != {"ok"}
+
+
 def has_data(result: dict) -> bool:
     """0건 집계(count 0, 나머지 NULL)는 근거가 없다."""
     return any(v not in (None, 0) for row in result["rows"] for v in row)
@@ -284,6 +293,9 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
         unselected = views_in(state["sql"]) - set(state["selected_views"])
         if unselected:  # 설명을 못 받은 뷰를 썼다 = 뷰 누락
             return failed(state, f"고르지 않은 뷰를 썼습니다: {', '.join(sorted(unselected))}", retry_schema=True)
+        if mixes_estimate(state.get("question") or "", state["sql"]):
+            return failed(state, "질문은 확정 할인율을 묻는데 추정(scenario)이 들어 있습니다. discount_status = 'ok'만 쓰세요",
+                          retry_schema=False)
         return {"last_error": None, "schema_retry": False}
 
     async def execute(state: QState) -> dict:
