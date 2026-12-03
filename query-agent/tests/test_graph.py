@@ -46,6 +46,8 @@ class FakeLLM:
 
     def _next(self, task, user):
         self.calls.append((task, user))
+        if task == "review" and task not in self.script:  # 결과 검토는 따로 적지 않으면 통과
+            return {"verdict": "ok", "reason": "", "wrong_view": False}
         return self.script[task].pop(0)
 
     async def json(self, task, system, user, schema):
@@ -85,7 +87,7 @@ async def test_happy_path(settings):
                   sql=[{"sql": GOOD_SQL, "notes": ["사업자별 최저가"]}], answer=["H100 최저가는 …"])
     (events,), state = await run(settings, llm, "H100 온디맨드 최저가")
     assert steps(events) == ["start_turn", "router", "template_search", "schema", "make_sql",
-                             "validate", "execute", "answer", "sources", "save_template", "finish"]
+                             "validate", "execute", "review", "answer", "sources", "save_template", "finish"]
     assert last(events, "result")["row_count"] > 0
     assert last(events, "answer")["sources"] and state["provenance"] is None  # 출처는 답변 뒤에 붙고 상태엔 안 남는다
     assert last(events, "answer")["answer"] == "H100 최저가는 …" and last(events, "answer")["route"] == "sql"
@@ -93,11 +95,11 @@ async def test_happy_path(settings):
     assert [m["role"] for m in state["messages"]] == ["user", "assistant"]
     tasks = [c[0] for c in llm.calls]
     # 뼈대 생성은 SQL 전에 없다(답변 뒤 실행된 SQL로 만든다: test_templates). 임베딩 설정이 없으면 아예 안 부른다
-    assert tasks == ["router", "schema", "sql", "answer"] and "템플릿:" not in llm.calls[2][1]
+    assert tasks == ["router", "schema", "sql", "review", "answer"] and "템플릿:" not in llm.calls[2][1]
     # 답변에는 코드로 뽑은 조건이 들어가고, 지금 가격 조건을 다 걸었으니 주의는 없다
     conditions = last(events, "answer")["conditions"]
     assert "계약 유형: on_demand" in conditions and "확정가만" in conditions
-    assert not any(c.startswith("주의") for c in conditions) and "SQL 조건(코드 확인)" in llm.calls[3][1]
+    assert not any(c.startswith("주의") for c in conditions) and "SQL 조건(코드 확인)" in llm.calls[4][1]
     # 뷰 선택은 평가용 이벤트로 나간다(LLM이 골랐음)
     assert [e for e in events if e["type"] == "views"] == [{"type": "views", "views": ["offer_latest"], "source": "llm"}]
 
@@ -177,6 +179,70 @@ async def test_no_disclosure_for_location_or_history_zero_rows(settings):
                       sql=[{"sql": sql, "notes": []}], answer=["없음"])
         await run(settings, llm, "q")
         assert "공개 상태(코드 확인)" not in llm.calls[-1][1]
+
+
+MISMATCH = {"verdict": "mismatch", "reason": "사업자별 최저가로 나눠야 함", "wrong_view": False}
+ANY_ROWS = "SELECT provider_name, contract_type FROM offer_latest ORDER BY 1, 2 LIMIT 3"
+
+
+async def test_review_mismatch_regenerates_once_then_answers(settings):
+    """결과 검토가 미달이면 이유를 오류로 SQL을 한 번 다시 만들고, 다시 만든 SQL은 검증부터 거친다."""
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}],
+                  sql=[{"sql": ANY_ROWS, "notes": []}, {"sql": GOOD_SQL, "notes": []}],
+                  review=[MISMATCH, {"verdict": "ok", "reason": "", "wrong_view": False}], answer=["ok"])
+    (events,), _ = await run(settings, llm, "q")
+    assert steps(events)[6:12] == ["execute", "review", "make_sql", "validate", "execute", "review"]
+    assert "결과 검토: 사업자별 최저가로 나눠야 함" in llm.calls[[t for t, _ in llm.calls].index("sql", 3)][1]
+    assert [e["verdict"] for e in events if e["type"] == "review"] == ["mismatch", "ok"]
+    assert not any(c.startswith("주의: 질문과") for c in last(events, "answer")["conditions"])
+
+
+async def test_review_mismatch_twice_warns_instead_of_blocking(settings):
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}],
+                  sql=[{"sql": ANY_ROWS, "notes": []}] * 2, review=[MISMATCH, MISMATCH], answer=["ok"])
+    (events,), _ = await run(settings, llm, "q")
+    assert last(events, "answer")["answer"] == "ok" and steps(events).count("make_sql") == 2
+    assert any(c.startswith("주의: 질문과 다르게") for c in last(events, "answer")["conditions"])
+    assert "사업자별 최저가" not in last(events, "answer")["answer"]  # 이유 문장은 사용자에게 안 보인다
+
+
+async def test_review_wrong_view_goes_back_to_schema(settings):
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}, {"views": ["offer_latest"]}],
+                  sql=[{"sql": ANY_ROWS, "notes": []}, {"sql": GOOD_SQL, "notes": []}],
+                  review=[{**MISMATCH, "wrong_view": True}], answer=["ok"])
+    (events,), _ = await run(settings, llm, "q")
+    assert steps(events)[7:9] == ["review", "schema"]
+
+
+async def test_review_retry_that_fails_falls_back_to_first_result(settings):
+    """검토로 다시 만든 SQL이 끝내 검증에 실패하면 버렸던 첫 결과로 답하고 주의를 붙인다(답을 잃지 않는다)."""
+    bad = "SELECT * FROM public.provider"  # 공개 뷰가 아니라 검증 실패(뷰 선택부터 다시)
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}] * 3,
+                  sql=[{"sql": GOOD_SQL, "notes": []}, {"sql": bad, "notes": []}, {"sql": bad, "notes": []}],
+                  review=[MISMATCH], answer=["ok"])
+    (events,), _ = await run(settings, llm, "q")
+    assert "give_up" in steps(events) and last(events, "answer")["answer"] == "ok"
+    assert last(events, "result")["row_count"] > 0 and last(events, "sql")["sql"] == GOOD_SQL
+    assert any(c.startswith("주의: 질문과 다르게") for c in last(events, "answer")["conditions"])
+
+
+async def test_review_failure_or_off_passes(settings):
+    class Broken(FakeLLM):
+        async def json(self, task, system, user, schema):
+            if task == "review":
+                raise RuntimeError("down")
+            return await super().json(task, system, user, schema)
+    llm = Broken(router=[route()], schema=[{"views": ["offer_latest"]}], sql=[{"sql": GOOD_SQL, "notes": []}],
+                 answer=["ok"])
+    (events,), _ = await run(settings, llm, "q")
+    assert last(events, "answer")["answer"] == "ok"
+    assert [e["verdict"] for e in events if e["type"] == "review"] == ["error"]  # 장애 건수를 센다
+    async with connect(build_server(settings)) as tools:  # SQL_REVIEW=off와 같다
+        off = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], sql=[{"sql": GOOD_SQL, "notes": []}],
+                      answer=["ok"])
+        graph = build_graph(InMemorySaver(), off, tools, await Catalog.load(tools), review_on=False)
+        [e async for e in ask(graph, "t1", "q")]
+    assert "review" not in [t for t, _ in off.calls]
 
 
 def test_disclosure_sql():

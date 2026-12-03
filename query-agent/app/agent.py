@@ -34,6 +34,12 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
                 path = "template" if data.get("template") else "generated"
             if node == "schema" and "template" in data and data["template"] is None:  # 맞았던 템플릿을 뷰 누락으로 버림
                 path = "generated"
+            if node == "review" and data.get("review_result"):  # 평가용. 화면에는 단계 표시만
+                yield {"type": "review", **data["review_result"]}
+                if data["review_result"].get("retry"):
+                    result = None  # 다시 만들 것이라 이 결과로 답하지 않는다
+            if node == "give_up" and data.get("result"):  # 검토로 버렸던 첫 결과로 돌아감
+                yield {"type": "sql", "sql": sql}
             if node == "schema" and data.get("selected_views"):  # 평가용(뷰 선택 재현율). 화면에는 안 나간다
                 yield {"type": "views", "views": data["selected_views"],
                        "source": "template" if path == "template" else "llm"}
@@ -42,7 +48,7 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
                 yield {"type": "template", "id": t.get("id"), "similarity": t.get("similarity")}
             if node == "validate" and data.get("last_error") is None:
                 yield {"type": "sql", "sql": sql}
-            if node == "execute" and data.get("result"):
+            if node in ("execute", "give_up") and data.get("result"):
                 result = data["result"]
                 yield {"type": "result", "columns": result["columns"], "rows": result["rows"],
                        "row_count": result["row_count"], "truncated": result["truncated"]}
