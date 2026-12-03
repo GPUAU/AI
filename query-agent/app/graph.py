@@ -348,8 +348,10 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
         """실행 결과를 보고 SQL이 질문에 맞게 답하는지 LLM이 본다(P2). 안전은 이미 코드가 봤다.
         미달이면 이유를 오류로 SQL을 한 번 다시 만든다(뷰가 틀렸으면 뷰 선택부터). 다시 만든 SQL은 검증부터 다시 거친다.
         그래도 미달이거나 남은 시도가 없으면 실행 결과로 답하고 주의를 붙인다. 이유 문장은 사용자에게 보이지 않는다.
-        템플릿 적중(승인된 구조)은 건너뛴다. 검토가 실패·지연되면 통과로 본다."""
-        if not review_on or state.get("template"):
+        템플릿 적중 턴도 검토한다: 승인은 템플릿이 원래 질문에 맞다는 것이지, 이번 질문에 맞게 적중했다는 것은 아니다
+        (의도 키가 없어 "최저가" 템플릿이 "평균" 질문에 맞을 수 있다). 미달이면 템플릿을 버리고 미적중처럼 다시 만든다.
+        검토가 실패·지연되면 통과로 본다."""
+        if not review_on:
             return {}
         r = state["result"]
         payload = {"columns": r["columns"], "rows": r["rows"][:REVIEW_ROWS], "row_count": r["row_count"],
@@ -373,10 +375,13 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
         if verdict == "ok":
             return {"review_result": {**result, "retry": False}}
         if not state.get("review_retried") and state.get("attempts", 0) + 1 < MAX_ATTEMPTS:
-            keep = {k: state.get(k) for k in ("sql", "result", "notes", "missing_values", "disclosure", "selected_views")}
+            keep = {k: state.get(k) for k in ("sql", "result", "notes", "missing_values", "disclosure", "selected_views",
+                                              "template")}
+            # 맞았던 템플릿은 버린다: "템플릿 구조를 따르라"와 "그 구조가 틀렸다"를 같이 주지 않는다.
+            # 다시 만든 SQL이 통과하면 새 템플릿으로 저장된다(save_template은 템플릿 없이 답한 턴만 저장)
             return {**failed(state, f"결과 검토: {result['reason']}", retry_schema=result["wrong_view"]),
                     "review_result": {**result, "retry": True}, "review_retried": True, "review_fallback": keep,
-                    "result": None, "disclosure": [], "missing_values": []}
+                    "result": None, "disclosure": [], "missing_values": [], "template": None}
         return {"review_result": {**result, "retry": False}, "review_warning": True}
 
     async def sources(state: QState) -> dict:
