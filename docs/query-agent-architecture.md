@@ -389,12 +389,12 @@ RDS 현황 (2026-11-29 확인)
 
 - FE nginx가 `/query/*`를 query-agent Service로 넘긴다(`deploy/nginx/default.conf.template`). SSE라 버퍼링·캐시를 끄고 앱의 `X-Accel-Buffering: no`를 앞단 Ingress까지 넘긴다(`proxy_pass_header`). 읽기 120초(앱이 15초마다 keepalive).
 - 인증은 FE Ingress(IP 허용 목록 + 팀 Basic Auth).
-- 화면은 새로 만들지 않고 기존 가격 Copilot 패널(사이드 패널·`index-erd.html`)에 붙였다. 패널 질문은 모두 query-agent로 간다.
+- 화면은 새로 만들지 않고 기존 가격 Copilot 패널에 붙였다. 패널 질문은 모두 query-agent로 간다. FE가 Vue 앱(`web/`)으로 옮겨진 뒤(2026-12-03) 패널은 `web/src/components/copilot/CopilotPanel.vue`(`#/agent` 화면)이고 상태는 `web/src/stores/copilot.js`, 머리글의 미니 패널은 `web/src/components/AgentLauncher.vue`다. 기존 사이트(`index-erd.html`)는 배포에서 `/legacy/`로 남아 있다.
 - 처음(#76)엔 BE 규칙 기반 조회(`/api/v1/agent-messages`)를 먼저 하고 BE가 범위 밖이라 되묻는 질문만 넘겼다. BE는 온디맨드·USD·모델 하나만 답해 범위 안 질문도 "가격 미확보"처럼 답하는 경우가 있었고, BE 대조 검사([평가](query-agent-evaluation.md) "BE 대조 검사")에서 같은 질문의 답이 같아 #112에서 넘김을 없앴다.
 - BE `agent-messages`와 spring-analysis `askPrice`는 지우지 않았다(BE 팀 코드). 패널이 부르지 않을 뿐이다.
 - 대화는 query-agent `thread_id` 하나로 기억한다. '새 대화'를 누르면 버린다.
 - query-agent가 실패하면 패널이 오류 문구를 보여 준다. BE로 대신 답하는 폴백은 두지 않았다(필요해지면 추가).
-- 코드: FE `query-agent-client.js`(SSE·마크다운·출처), `spring-copilot.js`(패널).
+- 코드: FE `web/src/lib/query-agent.js`(SSE·마크다운·출처), `web/src/lib/query-result-chart.js`(답 아래 그래프), `web/src/stores/copilot.js`(패널 상태). 기존 사이트에서는 `query-agent-client.js`, `spring-copilot.js`였다.
 - 출처·수집 시각은 코드가 붙이고(`metadata.sources`·`collected_at`) 패널이 답 아래에 보여 준다. 출처는 사업자당 한 줄, 공식 가격 페이지 링크다(12-03. 전에는 수집 API 주소를 그대로 보여 줘 AWS처럼 리전마다 주소가 다른 사업자는 여러 줄이 됐고, 눌러도 쓸모가 없었다). `metadata.notes`(적용 기준)는 SQL 생성 LLM이 쓰며 패널에는 아직 표시하지 않는다(답변 끝 "기준: …" 문장으로 대신).
 - Slack(나중): query-agent 안에 Socket Mode 봇을 두고 같은 그래프를 부른다. Ingress 변경 없음. 스레드 ID를 대화 ID로 쓴다.
 
