@@ -86,19 +86,19 @@ def test_reason_not_carried_when_message_changes(Agent, tmp_path, detailed_doc):
 
 def test_fix_clears_reason(tmp_path, detailed_doc):  # 세션을 직접 고치므로 워크플로 엔진으로
     Agent = CostAgent
-    agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
-    next(f for f in s.approval.findings if f.code == "ODD_MIX").reason = "예전 사유"  # 앞서 사유를 적었던 발견 사항
+    agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"), gpus=256)
+    next(f for f in s.approval.findings if f.code == "THIN_BREAKEVEN").reason = "예전 사유"  # 앞서 사유를 적었던 발견 사항
     vals = {f.name: "확인" for f in s.question.fields if f.name.startswith("reason:")}
-    vals["finding:ODD_MIX"] = "fix"
+    vals["finding:THIN_BREAKEVEN"] = "fix"
     s = agent.answer(s.id, Answer(question_id=s.question.id, values=vals))
-    assert s.question.step == Step.ASSUMPTIONS
+    assert s.question.step == Step.TERMS
     for _ in range(8):
         if s.question is None or s.question.step == Step.REVIEW:
             break
         q = s.question
-        s = agent.answer(s.id, Answer(question_id=q.id, values=assumptions(gpu_count=504)) if q.step == Step.ASSUMPTIONS
+        s = agent.answer(s.id, Answer(question_id=q.id, values=assumptions(gpu_count=256)) if q.step == Step.ASSUMPTIONS
                          else suggested(q))
-    f = next(f for f in s.approval.findings if f.code == "ODD_MIX")
+    f = next(f for f in s.approval.findings if f.code == "THIN_BREAKEVEN")
     assert f.reason == "" and s.question.step == Step.REVIEW
 
 

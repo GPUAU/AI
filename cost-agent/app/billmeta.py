@@ -122,10 +122,19 @@ def read_meta(doc: ExtractedDocument) -> BillMeta:
                 m.prorate_ref = r.ref
                 m.billing_months = 1.0
                 break
+    if m.billing_months is None and bill_month is None:  # 표의 합계 줄 이름('월 합계'·'분기 합계')이 가장 확실하다
+        from .mapping.rules import total_period_label
+        tp = total_period_label(doc)
+        if tp:
+            months = {"월": 1.0, "분기": 3.0, "반기": 6.0}.get(tp[0], 12.0)
+            m.billing_months, m.months_text, m.months_ref = months, f"{tp[0]} 합계", tp[1]
     if m.billing_months is None and bill_month is None:
         title = title_text(doc)
+        started = False
         for r in rows:
-            if r.numbers:  # 항목 줄('3분기 정산 회선')의 표현은 청구 기간이 아니다
+            if r.numbers and any(i > 0 for i in r.numbers):
+                started = True  # 금액 줄부터는 표 본문: 그 아래 설명('연간 시설비는 월 × 12')은 청구 기간이 아니다
+            if r.numbers or started:  # 항목 줄('3분기 정산 회선')의 표현도 청구 기간이 아니다
                 continue
             t = _text(r)
             low = t.lower()

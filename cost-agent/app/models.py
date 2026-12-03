@@ -80,7 +80,7 @@ class ExtractedDocument(BaseModel):
 
 
 class ContractInfo(BaseModel):
-    """청구서 머리글의 계약 정보 (업계 기준선 검사·사내 비용 제안에 쓴다)."""
+    """청구서 머리글의 계약 정보 (국내 GPUaaS 참고치 비교·사내 비용 제안에 쓴다)."""
 
     power_kw: float | None = None
     racks: int | None = None
@@ -172,7 +172,7 @@ class Interpretation(BaseModel):
 
 
 class BenchFinding(BaseModel):
-    """업계 기준선과 크게 다른 값 (benchmarks)."""
+    """국내 GPUaaS 참고치와 크게 다른 값 (benchmarks, 참고용)."""
 
     code: str  # RENT_PER_KW | POWER_PER_KW | KW_PER_GPU | COST_PER_GPU_HOUR
     message: str

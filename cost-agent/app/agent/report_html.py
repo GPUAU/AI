@@ -3,7 +3,7 @@
 
 1쪽 요약: 결재란 · 보고 요지(권고와 근거) · 제안 요금 · 승인 조건 · 의사결정 요청
 2쪽 원가 산정 근거: 시장 위치 · 계산식과 이번 숫자로 푼 계산 단계 · 청구서 원본 대조
-3쪽 구성과 가정: 원가 구성(업계 기준 비교) · 가정값과 출처 등급 · 민감도
+3쪽 구성과 가정: 원가 구성(국내 GPUaaS 참고치 비교) · 가정값과 출처 등급 · 민감도
 4쪽 검증과 기록: 자동 검증 · 담당자 결정 · 리스크 · 유의 사항
 
 문장은 코드 템플릿이고 숫자는 세션 값에서 서식만 바꿔 넣는다 (LLM 서술 없음).
@@ -20,6 +20,7 @@ from functools import lru_cache
 from html import escape as e
 from pathlib import Path
 
+from ..positions import ref_place
 from . import verify as V
 from .models import AgentSession
 
@@ -154,7 +155,7 @@ def _mix_svg(ap) -> str:
     ours = [(b.group, b.share) for b in ap.breakdown]
     ref = [(g, bench[g]["ref_share"]) for g, _ in ours if g in bench]
     total = sum(s for _, s in ref) or 1
-    rows = bar(4, ours, "이번 산정") + (bar(38, [(g, s / total) for g, s in ref], "업계 기준") if ref else [])
+    rows = bar(4, ours, "이번 산정") + (bar(38, [(g, s / total) for g, s in ref], "국내 GPUaaS 참고치") if ref else [])
     return f'<svg viewBox="0 0 {W} {64 if ref else 30}" class="chart" role="img" aria-label="원가 구성 비교">' + "".join(rows) + "</svg>"
 
 
@@ -219,7 +220,8 @@ table.t tr.total td{{border-top:.8pt solid #1A1D21;font-weight:700;background:#F
 table.t tr.hl td{{background:#FFF7F8}}
 .neg{{color:#B0102A;font-weight:600}}.warn-t{{color:#9A4A00;font-weight:600}}.ok-t{{color:#14663F}}
 .badge{{display:inline-block;font-size:7.6pt;font-weight:600;padding:0 5px;border:.6pt solid currentColor;line-height:1.5;white-space:nowrap}}
-.b-cond{{color:#9A4A00}}.b-rev{{color:#B0102A}}.b-fix{{color:#14663F}}.b-g{{color:#6B7280}}
+.b-cond{{color:#9A4A00}}.b-rev{{color:#B0102A}}
+tr.changed td{{background:#FDF1F3}}.b-fix{{color:#14663F}}.b-g{{color:#6B7280}}
 .cond ol{{margin:0;padding-left:16px}}.cond li{{margin-bottom:4px}}.cond li small{{color:#6B7280;display:block}}
 .decide{{background:#F4F5F7;padding:10px 14px;margin-top:10px}}.decide b{{display:block;margin-bottom:3px}}
 .chart{{width:100%;height:auto;display:block;font-family:Pretendard,sans-serif}}
@@ -271,6 +273,21 @@ def _build(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: d
         _POLISH.reset(token)
 
 
+def _doc_value(c, v) -> str:
+    """기준표 칸의 문서 값을 보고서 글로."""
+    if v is None or v == "":
+        return "빈칸"
+    if c.unit == "%":
+        return _pct(_f(v))
+    if c.unit == "원" or c.key == "acquisition":
+        return _krw(_f(v)) if (c.currency or "KRW") == "KRW" else _usd(_f(v), 0)
+    if c.unit == "KRW/USD":
+        return f"{_f(v):,.1f}원/달러"
+    if isinstance(v, (int, float)):
+        return f"{v:,.0f}{c.unit or ''}" if float(v).is_integer() else f"{v}{c.unit or ''}"
+    return str(v)
+
+
 def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: dict | None) -> str:
     a, r, ap, m, d = s.assumptions or {}, s.simulation or {}, s.approval, s.market, s.draft
     aa = r.get("appliedAssumptions") or {}
@@ -297,8 +314,7 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
             continue
         amt = float(it.amount) * (12 if it.period and it.period.value == "MONTH" else 1)
         name = ITEM_KO.get(it.item_type.value, it.item_type.value)
-        ref = ", ".join(x.split("!")[-1] + "행" for x in it.source_refs)
-        where = f"{d.file_name if d else '청구서'} · {ref}" if ref else "담당자 입력"
+        where = " / ".join("{} · {}".format(*ref_place(s.positions, x, d.file_name if d else "청구서")) for x in it.source_refs) or "담당자 입력"
         krw_amt = amt if it.currency and it.currency.value == "KRW" else None
         to_usd = (amt / fx if fx else 0.0) if krw_amt is not None else amt
         if it.item_type.value == "OPERATIONS" and inhouse and krw_amt is not None and amt >= inhouse:
@@ -435,13 +451,12 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
     H.append('<section class="page">' + runhead)
     if ap and ap.breakdown_ok and ap.breakdown:
         bench = {b["group"]: b for b in ap.benchmark}
-        H.append(f'<h2 class="first">원가 구성 <small>업계 기준: 현대차증권 2026-09 표 18 GPUaaS 비용 구성</small></h2><div class="keep">{_mix_svg(ap)}</div>')
-        H.append('<table class="t keep"><tr><th>묶음</th><th class="n">연간 (USD)</th><th class="n">GPU·시간당</th><th class="n">비중</th><th class="n">업계 기준</th></tr>')
+        H.append(f'<h2 class="first">원가 구성 <small>국내 GPUaaS 참고치와 비교 (판정에는 넣지 않습니다)</small></h2><div class="keep">{_mix_svg(ap)}</div>')
+        H.append('<table class="t keep"><tr><th>묶음</th><th class="n">연간 (USD)</th><th class="n">GPU·시간당</th><th class="n">비중</th><th class="n">국내 GPUaaS 참고치</th></tr>')
         for b in ap.breakdown:
             ref = bench.get(b.group, {})
-            odd = bool(ref) and not 0.5 <= ref.get("ratio", 1) <= 2.0
             H.append(f'<tr><td>{e(b.group)}</td><td class="n">{b.annual_usd:,.0f}</td><td class="n">{_usd(b.hourly_usd, 4)}</td>'
-                     f'<td class="n {"warn-t" if odd else ""}">{_pct(b.share)}</td><td class="n muted">{_pct(ref["ref_share"]) if ref else "—"}</td></tr>')
+                     f'<td class="n">{_pct(b.share)}</td><td class="n muted">{_pct(ref["ref_share"]) if ref else "—"}</td></tr>')
         H.append(f'<tr class="total"><td>합계</td><td class="n">{sum(b.annual_usd for b in ap.breakdown):,.0f}</td><td class="n">{_usd(cost, 4)}</td><td class="n">100%</td><td></td></tr></table>')
         H.append('<h2>가정값과 출처')
     else:
@@ -456,11 +471,24 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
             ("depreciation_years", "감가상각 연수", f"{years}년" if years else "—"), ("utilization", "유료 가동률", _pct(util)),
             ("target_rate", "목표 이익률", _pct(margin)), ("fx_krw_per_usd", "환율", f"{fx:,.1f}원/달러" if fx else "—"),
             ("inhouse_annual", "사내 인건비·판관비", _krw(inhouse))]
+    from ..costsheet import sheet_overrides
+    over = sheet_overrides(s.sheet, a)
+    cell_of = {"acquisition_amount": "acquisition"}
     for key, label, val in spec:
         g = grade.get(key, "")
+        ov = over.get(cell_of.get(key, key))
+        if ov:  # 담당자가 문서 값을 고친 가정: 빨간 글씨, 근거에 문서 값과 문서명을 남긴다
+            c = s.sheet.cells[cell_of.get(key, key)]
+            docs = ", ".join(dict.fromkeys(re.sub(r"^(\d+)_([^_]+)_.*$", r"\1 \2", x.doc) for x in c.sources if x.doc != "담당자 입력"))  # '01 구매팀'처럼 짧게
+            H.append(f'<tr class="changed"><td>{label}</td><td class="n"><b class="neg">{val}</b></td><td><span class="badge b-rev">담당자 수정</span></td>'
+                     f'<td class="neg">문서 값 {e(_doc_value(c, ov[0]))}{f" ({e(docs)})" if docs else ""}을 담당자가 고쳤습니다. 원가 계산에는 고친 값을 썼습니다.</td></tr>')
+            continue
         H.append(f'<tr><td>{label}</td><td class="n"><b>{val}</b></td><td><span class="badge {"b-cond" if g == "예시값" else "b-g"}">{e(g or "—")}</span></td>'
                  f'<td class="muted">{e(formal(src.get(key, "")))}</td></tr>')
-    H.append('</table><p class="note">‘예시값’은 리포트의 예시 숫자를 그대로 쓴 값이므로 승인 전에 실제 견적·계약 값으로 바꿔야 합니다.</p>')
+    H.append('</table>')
+    if over:
+        H.append(f'<p class="note neg">담당자가 부서 문서 값을 고친 가정 {len(over)}개는 빨간 글씨로 표시했습니다. 근거서 엑셀 ‘원가 근거’ 시트에도 같은 내용이 남습니다.</p>')
+    H.append('<p class="note">‘예시값’은 리포트의 예시 숫자를 그대로 쓴 값이므로 승인 전에 실제 견적·계약 값으로 바꿔야 합니다.</p>')
     if ap and ap.sensitivity:
         H.append('<h2>결론을 바꿀 수 있는 가정 <small>가정을 하나씩 바꿔 원가 서버로 다시 계산한 제안가 변화</small></h2>'
                  f'<div class="keep">{_sens_svg(ap.sensitivity)}</div>'
@@ -482,6 +510,10 @@ def _render(s: AgentSession, verified: tuple[list[str], list[str]] | None, pol: 
              + ("".join(dec_rows) or '<tr><td colspan="2" class="muted">결정할 항목이 없었습니다.</td></tr>') + "</table></div></div>")
     rs = V.risks(s)
     H.append("<h2>리스크</h2>" + ('<ul class="note">' + "".join(f"<li>{e(_t(formal(x)))}</li>" for x in rs) + "</ul>" if rs else '<p class="muted">남은 리스크 없음</p>'))
+    ref = V.reference_notes(s)
+    if ref:  # 참고치와 다른 값은 사업장마다 다를 수 있어 리스크로 세지 않는다
+        H.append('<h2>국내 GPUaaS 참고치와 다른 값 <small>참고용 · 판정에는 넣지 않습니다</small></h2><ul class="note muted">'
+                 + "".join(f"<li>{e(formal(x))}</li>" for x in ref) + "</ul>")
     if s.draft:
         on = [i.message for i in s.draft.interpretations if i.applied]
         if on:

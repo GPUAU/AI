@@ -66,7 +66,7 @@ def breakdown(request: dict, response: dict, fx: float | None) -> tuple[list[Bre
 
 
 # ---------------------------------------------------------------- 손익분기·업계 비교·민감도
-# 현대차증권 표 18 GPUaaS MW당 비용 구성
+# 국내 GPUaaS 참고치: 원가 구성비 (현대차증권 2026-09 표 18 GPUaaS MW당 비용 구성). 보고서 비교용이며 판정에는 넣지 않는다
 REF_SHARES = {"감가상각": 0.36, "공간": 0.34, "전력": 0.16, "운영": 0.14}
 
 
@@ -76,7 +76,7 @@ def breakeven(utilization: float, hourly_cost: float, prices: dict[str, float]) 
 
 
 def benchmark_shares(rows: list[BreakdownRow]) -> list[dict]:
-    """원가 구성비를 리포트 기준과 비교한다."""
+    """원가 구성비를 국내 GPUaaS 참고치와 나란히 놓는다 (보고서 비교용)."""
     use = [r for r in rows if r.group in REF_SHARES]
     total = sum(r.annual_usd for r in use) or 1.0
     out = []
@@ -119,7 +119,6 @@ def sensitivity(base_input, items, simulate, grades: dict[str, str], has_krw: bo
 
 # ---------------------------------------------------------------- 발견 사항과 판정 (설계 §4 ⑦ 규칙 표)
 BREAKEVEN_MARGIN = 0.10  # 가정 가동률과 손익분기 가동률의 최소 여유 (10%p)
-MIX_BAND = (0.5, 2.0)
 MIN_PROVIDERS = 3
 
 
@@ -175,14 +174,8 @@ def findings(s, ap) -> list:
         add("THIN_MARKET", "조건부", "비교할 시장 공개가격이 없어 시장 위치를 확인하지 못했어요", None)
     elif m.providers < MIN_PROVIDERS:
         add("THIN_MARKET", "조건부", f"시장 공개가격이 사업자 {m.providers}곳뿐이에요", None)
-    odd = [b for b in ap.benchmark if not MIX_BAND[0] <= b["ratio"] <= MIX_BAND[1]]
-    if odd:
-        b = odd[0]
-        add("ODD_MIX", "조건부", f"원가 중 {b['group']} 비중 {b['share']:.0%}가 업계 기준 {b['ref_share']:.0%}와 크게 달라요",
-            "ASSUMPTIONS")
-    bench = list(getattr(s.draft, "bench", []) if s.draft else []) + list(s.checks)
-    if bench:
-        add("BENCH_WARN", "조건부", f"업계 기준선과 크게 다른 값이 {len(bench)}개 있어요", "ANALYZE")
+    # 국내 GPUaaS 참고치(원가 구성비·kW·전력 단가 등)와 다른 것은 판정에 넣지 않는다. 사업장마다 다를 수 있는 참고값이라
+    # '조건부'나 '!'로 띄우지 않고, 보고서에 참고치와 나란히 보이기만 한다.
     return out
 
 

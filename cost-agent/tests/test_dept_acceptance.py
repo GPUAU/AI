@@ -39,7 +39,7 @@ def test_report_first_sheet_is_cost_sheet(dept_docs, tmp_path):
     assert wb.sheetnames[:2] == ["요약", "원가 근거"]
     ws = wb["원가 근거"]
     assert ws["A4"].value == "원가 기준표"
-    assert [c.value for c in ws[5]] == ["칸", "값", "단위", "상태", "출처 (문서 · 쪽 · 행 · 열)", "교차 확인 수", "담당자 수정", "메모"]
+    assert [c.value for c in ws[5]] == ["칸", "값", "단위", "상태", "출처 (문서 · 위치, PDF 표는 머리글 다음 줄이 1행)", "교차 확인 수", "담당자 수정", "메모"]
     rows = {}
     for r in ws.iter_rows(min_row=6):
         rows.setdefault(r[0].value, r)  # 같은 이름이 아래 '가정값' 표에도 있다 — 기준표 줄을 쓴다

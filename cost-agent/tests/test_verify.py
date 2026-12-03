@@ -49,7 +49,7 @@ def test_missing_risk_fails(tmp_path, detailed_doc, monkeypatch):
 
 def test_verdict_mismatch_fails(tmp_path, detailed_doc):
     _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
-    s.approval.verdict = "승인 권고"
+    s.approval.verdict = "재검토"  # 계산상 판정(이 샘플은 승인 권고)과 다르게 바꾼다
     assert "권고 일치" in V.verify(s)[1]
 
 

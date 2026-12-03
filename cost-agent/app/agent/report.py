@@ -18,6 +18,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.workbook.properties import CalcProperties
 from openpyxl.worksheet.page import PageMargins
 
+from ..positions import place, ref_place
 from .models import STEP_TITLES, AgentSession, Step
 
 FONT = "Arial"
@@ -266,6 +267,24 @@ def _summary(wb, s: AgentSession) -> None:
 
 
 # ------------------------------------------------------------------ 2. 원가 근거
+def _cell_text(c, v, a: dict | None = None) -> str:
+    """기준표 칸 값을 사람이 읽는 글로 (담당자 수정 메모용)."""
+    if v is None or v == "":
+        return "빈칸"
+    if c.unit == "%":
+        return f"{float(v) * 100:g}%"
+    if c.unit == "method":
+        return str(METHOD_KO.get(str(v), v))
+    if c.key == "acquisition":
+        cur = (a or {}).get("acquisition_currency") or c.currency or "KRW"
+        return f"{float(v):,.0f}원" if cur == "KRW" else f"${float(v):,.0f}"
+    if c.unit == "KRW/USD":
+        return f"{float(v):,.1f}원/달러"
+    if isinstance(v, (int, float)):
+        return f"{v:,.0f}{c.unit or ''}" if float(v).is_integer() else f"{v:,}{c.unit or ''}"
+    return str(v)
+
+
 def _evidence(wb, s: AgentSession) -> None:
     a = s.assumptions or {}
     multi = s.sheet is not None
@@ -275,16 +294,18 @@ def _evidence(wb, s: AgentSession) -> None:
                 {"A": 30, "B": 18, "C": 10, "D": 18, "E": 62, "F": 12, "G": 12, "H": 50})
     row = 4
     if multi:
-        from ..costsheet import FIELDS
+        from ..costsheet import FIELDS, sheet_overrides
+        over = sheet_overrides(s.sheet, a)
         _section(ws, row, "원가 기준표")
-        _header(ws, row + 1, ["칸", "값", "단위", "상태", "출처 (문서 · 쪽 · 행 · 열)", "교차 확인 수", "담당자 수정", "메모"])
+        _header(ws, row + 1, ["칸", "값", "단위", "상태", "출처 (문서 · 위치, PDF 표는 머리글 다음 줄이 1행)", "교차 확인 수", "담당자 수정", "메모"])
         row += 2
         for fd in FIELDS:
             c = s.sheet.cells[fd.key]
             if c.status == "empty" and fd.kind != "cost":
                 continue
-            where = " / ".join(f"{x.doc} · {x.page or '-'}쪽 · {x.row}행 · {x.col}열" if x.doc != "담당자 입력" else x.doc
-                               for x in c.sources)
+            where = " / ".join(f"{x.doc} · {place(s.positions, x.doc, f'{x.page}쪽' if x.page else None, x.row, x.col)}"
+                               + (f" ({x.text})" if x.col == -1 and x.text else "")  # 청구서 값: 원문 금액 × 배수 = 연간
+                               if x.doc != "담당자 입력" and x.row else x.doc for x in c.sources)
             docs = {x.doc for x in c.sources if x.doc != "담당자 입력"}
             value, fmt = c.value, None
             if c.unit == "원":
@@ -297,16 +318,42 @@ def _evidence(wb, s: AgentSession) -> None:
                 value = METHOD_KO.get(str(value), value)
             elif isinstance(value, (int, float)):
                 fmt = '#,##0.##'
-            _put(ws, row, 1, fd.label)
-            _put(ws, row, 2, value, fmt)
-            _put(ws, row, 3, {"%": "", "method": "", "model": "", "KRW/USD": "원/달러"}.get(c.unit, c.unit or ""))
-            st = CELL_STATUS_KO.get(c.status, c.status)
-            _put(ws, row, 4, st, font=_f(color=RED if c.status == "conflict" else MUTED if c.status in ("empty", "excluded") else INK))
-            _put(ws, row, 5, where, wrap=True)
-            _put(ws, row, 6, len(docs) if len(docs) > 1 else None, NUM)
-            _put(ws, row, 7, "예" if fd.key in s.sheet_answers else "")
-            _put(ws, row, 8, c.note or "", font=_f(9, color=MUTED), wrap=True)
+            unit = {"%": "", "method": "", "model": "", "KRW/USD": "원/달러"}.get(c.unit, c.unit or "")
+            ov = over.get(fd.key)
+            if ov:  # 담당자가 진행 중(가정값 확인·시장 비교 등)에 고친 칸: 고친 값을 빨간 글씨로, 문서 값은 메모에 남긴다
+                doc_v, new_v = ov
+                if fd.key == "pricing_method":
+                    new_v = METHOD_KO.get(str(new_v), new_v)
+                if fd.key == "acquisition" and (a.get("acquisition_currency") or "KRW") != "KRW":
+                    fmt, unit = USD2, "USD"
+                _put(ws, row, 1, fd.label, font=_f(bold=True, color=RED), fill=RED_BG)
+                _put(ws, row, 2, new_v, fmt, font=_f(bold=True, color=RED), fill=RED_BG)
+                _put(ws, row, 3, unit, fill=RED_BG)
+                _put(ws, row, 4, "담당자 수정", font=_f(bold=True, color=RED), fill=RED_BG)
+                _put(ws, row, 5, where, wrap=True, fill=RED_BG)
+                _put(ws, row, 6, len(docs) if len(docs) > 1 else None, NUM, fill=RED_BG)
+                _put(ws, row, 7, "예", font=_f(bold=True, color=RED), fill=RED_BG)
+                memo = f"담당자 수정: 문서 값 {_cell_text(c, doc_v)} → {_cell_text(c, ov[1], a)}. 원가 계산에는 고친 값을 썼습니다."
+                _put(ws, row, 8, memo + (f" ({c.note})" if c.note else ""), font=_f(9, color=RED), fill=RED_BG, wrap=True)
+            else:
+                _put(ws, row, 1, fd.label)
+                _put(ws, row, 2, value, fmt)
+                _put(ws, row, 3, unit)
+                st = CELL_STATUS_KO.get(c.status, c.status)
+                _put(ws, row, 4, st, font=_f(color=RED if c.status == "conflict" else MUTED if c.status in ("empty", "excluded") else INK))
+                _put(ws, row, 5, where, wrap=True)
+                _put(ws, row, 6, len(docs) if len(docs) > 1 else None, NUM)
+                _put(ws, row, 7, "예" if fd.key in s.sheet_answers else "")
+                _put(ws, row, 8, c.note or "", font=_f(9, color=MUTED), wrap=True)
             _line(ws, row, 8)
+            row += 1
+        if over:
+            changes = ", ".join(f"{next(f.label for f in FIELDS if f.key == k)} {_cell_text(s.sheet.cells[k], d)} → {_cell_text(s.sheet.cells[k], n, a)}"
+                                for k, (d, n) in over.items())
+            _put(ws, row, 1, "담당자 수정", font=_f(bold=True, color=RED))
+            _put(ws, row, 2, f"담당자가 문서 값을 고친 칸 {len(over)}개: {changes}. 원가와 제안가는 고친 값으로 계산했습니다.",
+                 font=_f(bold=True, color=RED), wrap=True)
+            ws.merge_cells(start_row=row, start_column=2, end_row=row, end_column=8)
             row += 1
         for n in s.sheet.notices:
             _put(ws, row, 1, "알림", font=_f(bold=True, color=AMB))
@@ -320,7 +367,7 @@ def _evidence(wb, s: AgentSession) -> None:
         first = row
         for it in s.final_items:
             cur = it.currency.value if it.currency else ""
-            src = (f"{s.draft.file_name if s.draft else '청구서'} · " + ", ".join(ref.split("!")[-1] + "행" for ref in it.source_refs)
+            src = (" / ".join("{} · {}".format(*ref_place(s.positions, ref, s.draft.file_name if s.draft else "청구서")) for ref in it.source_refs)
                    if it.source_refs else ("담당자 입력" if it.amount is not None else ""))
             _put(ws, row, 1, ITEM_KO.get(it.item_type.value, it.item_type.value))
             _put(ws, row, 2, it.amount, _money_fmt(cur))
@@ -375,21 +422,21 @@ def _composition(wb, s: AgentSession) -> None:
                 "묶음별 원가와, 가정을 하나씩 바꿔 원가 서버로 다시 계산한 제안가 변화.",
                 {"A": 16, "B": 34, "C": 16, "D": 18, "E": 12, "F": 16, "G": 40})
     _section(ws, 4, "묶음별 원가")
-    _header(ws, 5, ["묶음", "원가 항목", "연간 (USD)", "GPU·시간당 (USD)", "비중", "업계 기준 비중", "근거 줄"])
+    _header(ws, 5, ["묶음", "원가 항목", "연간 (USD)", "GPU·시간당 (USD)", "비중", "국내 GPUaaS 참고치", "근거 줄"])
     row = 6
     bench = {b["group"]: b for b in (ap.benchmark if ap else [])}
     if ap and ap.breakdown_ok and ap.breakdown:
         first = row
         for br in ap.breakdown:
             ref = bench.get(br.group, {})
-            odd = ref and not 0.5 <= ref.get("ratio", 1) <= 2.0
             _put(ws, row, 1, br.group, font=_f(bold=True))
             _put(ws, row, 2, ", ".join(ITEM_KO.get(t, t) for t in br.item_types), wrap=True)
             _put(ws, row, 3, round(br.annual_usd, 2), USD0)
             _put(ws, row, 4, round(br.hourly_usd, 4), USD4)
-            _put(ws, row, 5, f"=IF($C${{TOTAL}}=0,0,C{row}/$C${{TOTAL}})", PCT0, _f(bold=bool(odd), color=AMB if odd else INK))
+            _put(ws, row, 5, f"=IF($C${{TOTAL}}=0,0,C{row}/$C${{TOTAL}})", PCT0)
             _put(ws, row, 6, ref.get("ref_share"), PCT0, _f(color=MUTED))
-            _put(ws, row, 7, ", ".join(br.refs), font=_f(9, color=MUTED), wrap=True)
+            _put(ws, row, 7, " / ".join("{} · {}".format(*ref_place(s.positions, x, s.draft.file_name if s.draft else "")) for x in br.refs),
+                 font=_f(9, color=MUTED), wrap=True)
             _line(ws, row, 7)
             row += 1
         total = row
@@ -489,7 +536,7 @@ def _appendix(wb, s: AgentSession) -> None:
         _line(ws, row, 5)
         row += 1
     for b in bench:
-        _put(ws, row, 1, "기준선 검사", font=_f(color=AMB))
+        _put(ws, row, 1, "국내 GPUaaS 참고치 (참고)", font=_f(color=MUTED))
         _put(ws, row, 2, b.message, wrap=True)
         _put(ws, row, 3, "-")
         _put(ws, row, 4, f"{b.low:,.2f}~{b.high:,.2f}")
