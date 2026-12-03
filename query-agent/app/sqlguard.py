@@ -2,7 +2,7 @@
 
 AST 전체를 재귀로 본다: CTE·UNION 양쪽·서브쿼리 안까지.
 - SELECT 한 문장만. SELECT INTO, FOR UPDATE/SHARE, 데이터 변경 CTE, WITH RECURSIVE 차단
-- 테이블은 agent 공개 뷰 4개와 범위 안의 CTE 이름만 (pg_catalog는 search_path와 상관없이 보이므로 이름으로 막는다)
+- 테이블은 agent 공개 뷰(VIEWS)와 범위 안의 CTE 이름만 (pg_catalog는 search_path와 상관없이 보이므로 이름으로 막는다)
 - 조인은 JOIN … ON/USING만 (CROSS·NATURAL·쉼표 조인 차단), FROM 절 함수 차단
 - 함수는 허용 목록만. 속성 표기 호출((x).func), reg* 형(형변환·JSON RETURNING), 세션 정보 함수도 막는다
 - 의미 검증: 계약 유형이 섞인 뷰의 가격을 집계하면 contract_type을 한 값으로 고정하거나 GROUP BY로 나눠야 한다

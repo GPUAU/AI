@@ -72,21 +72,26 @@ Data           RDS  agent 뷰 · 템플릿(pgvector)            Spring BE API (�
                0건이고 필터 값이 오타로 보이면 있는 값을 주고 SQL 생성으로 한 번
                0건이면 모델·사업자의 공개 상태(비공개·견적 문의 등)를 답변에 넘김
              ▼
+        [결과 검토] (LLM, 템플릿 적중 턴 포함) ─ 미달 → 이유를 넣어 SQL 생성으로 한 번 (뷰가 틀렸으면 스키마로, 맞았던 템플릿은 버림)
+               다시 만든 SQL도 미달이면 그 결과로, 검증·실행에서 끝내 실패하면 첫 결과로 답하고 주의를 붙임
+               검토가 실패하거나 20초를 넘기면 통과로 봄
+             ▼
         [답변] (LLM, SQL에서 코드로 뽑은 조건을 기준으로)
              ▼
-        [출처] (코드, lookup_sources) → 백그라운드: [템플릿 생성] (LLM, 실행된 SQL로) → 저장(pending)
+        [출처] (코드, lookup_sources) → 백그라운드: [템플릿 생성] (LLM, 실행된 SQL로. 템플릿 없이 답했고 검토 주의가 없을 때) → 저장(pending)
 ```
 
 | 노드 (수업 흐름의 Agent) | 하는 일 | 방식 |
 | --- | --- | --- |
 | 템플릿 검색 | 비슷한 approved 템플릿 찾기 | 도구 `search_templates` |
 | 스키마 | 필요한 뷰·컬럼만 골라 설명 붙이기 | 기존 템플릿과 맞았으면 템플릿이 쓰는 뷰를 코드로 추출. 안 맞았으면 LLM이 고름(아래) |
-| 템플릿 생성 | 템플릿 없이 답했으면 실행된 SQL의 값을 비워 뼈대 작성. 답변 뒤 백그라운드 | LLM |
 | SQL 생성 | 질의 + 템플릿 + 뷰 정보로 SQL 완성 | LLM |
 | 검증 | 규칙 검사. 실패하면 DB에 가지 않고 SQL 생성으로 | 코드, 도구 `validate_sql` |
 | 실행 | 읽기 전용 실행, 잘림 판정 | 도구 `run_query`(안에서 한 번 더 검증) |
+| 결과 검토 | 실행 결과가 질문에 맞게 답하는지 판정(템플릿 적중 턴 포함). 미달이면 SQL을 한 번 다시 만듦(아래) | LLM(`REVIEW_MODEL`). `SQL_REVIEW=off`면 끔 |
 | 답변 | 결과와 적용 조건으로 문장 작성 | LLM |
-| 출처 | 출처 링크·수집 시각을 답 아래에 붙임. 현재 가격 뷰만 쓴 답, 데이터 있을 때만 | 코드, 도구 `lookup_sources` |
+| 출처 | 사업자별 공식 가격 페이지·수집 시각을 답 아래에 붙임(사업자당 한 줄). 현재 가격 뷰만 쓴 답, 데이터 있을 때만 | 코드, 도구 `lookup_sources` |
+| 템플릿 생성 | 템플릿 없이 답했으면 실행된 SQL의 값을 비워 뼈대 작성. 검토 미달로 주의가 붙은 턴은 저장 안 함. 답변 뒤 백그라운드 | LLM |
 
 스키마 노드: 템플릿이 없을 때 뷰 고르기
 
@@ -99,13 +104,16 @@ Data           RDS  agent 뷰 · 템플릿(pgvector)            Spring BE API (�
 
 B로 시작한다. 우리 질문은 조인이 많아 C는 빠뜨릴 위험이 크고, D는 규칙 관리 부담이 크다.
 
-- LLM에 주는 목록: 뷰 이름, 한 줄 설명, 주요 컬럼, 조인 키. 출력은 뷰 이름 JSON 배열. 작은 모델·낮은 사고 예산.
+- LLM에 주는 목록: 뷰 이름, 한 줄 설명, 주요 컬럼, 조인 키. 출력은 뷰 이름 JSON 배열. 라우터와 같은 가벼운 모델(`ROUTER_MODEL`).
 - 템플릿이 있으면 LLM을 부르지 않는다. 호출이 느는 건 템플릿이 없을 때만.
-- 빠뜨림 복구: 검증·실행에서 "선택하지 않은 뷰 참조"·"없는 컬럼" 오류면 SQL 생성이 아니라 스키마 노드로 돌아가 다시 고른다(재시도 상한에 포함). 템플릿이 맞았던 경로에서 돌아와도 코드 추출을 다시 타지 않고 항상 LLM 선택으로 간다(같은 결과가 반복되는 루프 방지).
+- 빠뜨림 복구: 검증·실행에서 "선택하지 않은 뷰 참조"·"없는 컬럼" 오류면 SQL 생성이 아니라 스키마 노드로 돌아가 다시 고른다(재시도 상한에 포함). 템플릿이 맞았던 경로에서 돌아와도 코드 추출을 다시 타지 않고 항상 LLM 선택으로 간다(같은 결과가 반복되는 루프 방지). 결과 검토가 뷰를 잘못 골랐다고 보면 같은 길로 스키마부터 다시 고른다.
 - 선택이 비었거나 응답이 깨지면 A(전부 넣기)로 대체.
 - 평가에서 같은 Dataset으로 A와 비교해 정답률과 호출 1회 비용을 본다.
 - 검증 노드와 `run_query` 안 검증은 같은 코드다. `run_query`는 개발 도구가 직접 부를 수도 있어 마지막 방어선으로 남긴다.
-- 의미 검증(LLM이 "이 SQL이 질문에 답하는가"를 확인)은 선택. 넣으면 LLM 호출이 1번 는다. 지금은 없어서 실행만 되면 틀린 SQL도 답변으로 나간다(2026-12-01 점검, [코드 흐름](query-agent-code-flow.md) "의미 검증").
+- 의미 검증(LLM이 "이 SQL이 질문에 답하는가"를 확인)은 결과 검토 노드가 한다(2026-12-03 반영, 템플릿 적중 턴 포함). LLM 호출 +1, 지연 +2~4초. 도입 배경은 실행만 되면 틀린 SQL도 답변으로 나가던 것이다(2026-12-01 점검, [코드 흐름](query-agent-code-flow.md) "의미 검증").
+  - 미달이면 이유를 오류로 넣어 SQL을 한 번 다시 만든다(뷰가 틀렸다고 보면 스키마 노드부터). 맞았던 템플릿은 버린다. 승인은 템플릿이 원래 질문에 맞다는 것이지 이번 질문에 맞게 적중했다는 것은 아니다.
+  - 다시 만든 SQL도 미달이면 그 결과로 답하고 주의를 붙인다. 다시 만든 SQL이 검증·실행에서 끝내 실패하면 처음 결과(`review_fallback`)로 돌아가 주의를 붙여 답한다. 앞선 실패로 남은 시도가 없으면 다시 만들지 않고 주의만 붙인다.
+  - 검토 호출이 실패하거나 20초(`REVIEW_TIMEOUT`)를 넘기면 통과로 본다. 검토 장애로 답을 막지 않는다.
 
 - 쿼리 템플릿: 값만 비운 SQL 뼈대. 템플릿이 맞으면 SQL 생성(LLM)이 값을 채운다. 예: `commitment_months = :months` → `36`
 - 템플릿 생성 순서(2026-12-02 변경): 처음엔 SQL 전에 뼈대를 만들고(LLM) SQL 생성이 채우는 2단계였다. 지금은 SQL을 바로 만들고, 답변 뒤 백그라운드에서 실행된 SQL의 값을 LLM이 비워 저장한다(수업 흐름의 템플릿 생성 Agent는 순서만 뒤로). 뼈대와 실행 SQL이 어긋날 수 없고, 평가에서 SQL 정답률은 그대로(20·21 → 20·22/24), 첫 토큰 −3.7초, 토큰 −31%였다(템플릿 끔 기준. 켜면 답변 뒤 뼈대 생성 토큰은 그대로 든다. 평가 문서 "P1"). 기계적 치환은 복잡한 SQL에서 어색해져 여전히 쓰지 않는다.
@@ -177,7 +185,7 @@ MCP 구성 요소 (Resource / Tool / Prompt)
 | `schema://agent/views`, `schema://agent/view/{name}` | Resource | 조회성, 천천히 바뀜. Tool로 두면 "일단 Tool" 안티패턴 |
 | `validate_sql(sql)` | Tool (읽기 전용) | 규칙 검사 결과(통과/이유). DB에 가지 않는다 |
 | `run_query(sql)` | Tool (읽기 전용) | 결과가 시점마다 다르다. 안에서 한 번 더 검증 |
-| `lookup_sources(providers, models, countries, contracts)` | Tool (읽기 전용) | 답변 근거의 출처 링크·수집 시각 범위. 고정 SQL(현재 가격표 listed 오퍼)에 값만 바인딩. 조건이 없으면 조회 안 함 |
+| `lookup_sources(providers, models, countries, contracts)` | Tool (읽기 전용) | 답변 근거의 출처·수집 시각 범위. 사업자당 한 줄이고 링크는 공식 가격 페이지(`db.py` `PRICE_PAGES`. 계약 유형이 하나고 그 유형 페이지가 있으면 그 페이지, 없으면 사업자 기본 페이지, 모르는 사업자는 수집 주소). 실제 수집 주소는 `api_urls`에 남김. 고정 SQL(현재 가격표 listed 오퍼)에 값만 바인딩. 조건이 없으면 조회 안 함 |
 | `search_templates(question, context)` | Tool (읽기 전용) | 값 가림·임베딩·벡터 검색을 서버 안에서. 결과에 임베딩 토큰·시간을 같이 돌려준다 |
 | `save_template(question, context, sql_template, example_sql)` | Tool (쓰기) | 실행된 SQL을 다시 검증한 뒤 pending 저장. `--readonly`에서는 노출하지 않음 |
 | 전용 도구(예: `market_price`, `cheapest_provider`) — 보류(Q1) | Tool (읽기 전용) | BE API 또는 검증된 SQL. BE에 있는 지표는 정의가 BE 한 곳에 있다 |
@@ -220,7 +228,7 @@ State 필드는 `query-agent/app/graph.py`의 `QState`가 기준이다.
 
 - 다음 질문으로 넘기는 것은 `messages`(최근 20건)와 `context`(라우터가 뽑은 누적 조건)뿐이다.
 - 질문이 들어오면 이번 턴 필드(`TURN_FIELDS`: route·template·selected_views·sql·errors·attempts 등)를 초기화한다.
-- 턴이 끝나면(답변·되묻기·거절·재시도 초과 어느 쪽이든) `finish`가 `result`·출처·공개 상태를 비운다. 체크포인트는 턴 끝에만 남겨(`durability="exit"`) 조회 결과가 대화 메모리에 남지 않는다.
+- 턴이 끝나면(답변·되묻기·거절·재시도 초과 어느 쪽이든) `finish`가 `result`·출처·공개 상태와 결과 검토가 보관한 첫 결과(`review_fallback`)를 비운다(12-03 수정. 전에는 검토로 다시 만든 턴에서 첫 결과가 남았다). 체크포인트는 턴 끝에만 남겨(`durability="exit"`) 조회 결과가 대화 메모리에 남지 않는다.
 
 ## Q4. 에러는 어디서 어떻게 처리하는가
 
@@ -233,7 +241,7 @@ State 필드는 `query-agent/app/graph.py`의 `QState`가 기준이다.
 | 쿼리 시간 초과 | `statement_timeout` | 재시도·재생성 없이 조건을 좁혀 달라고 안내 |
 | BE API 장애 (보류) | 5xx·타임아웃 | 일시적 재시도 후 안내. Text-to-SQL로 대신하지 않는다(지표 정의가 BE에 있어 숫자가 달라질 수 있음) |
 | 영구적 | 권한 오류, 잘못된 요청 | 바로 실패 |
-| 의미 오류 | SQL 검증 실패, 실행 오류, `contract_type` 규칙 위반 | 오류를 넣어 SQL 재생성(3회 실패하면 다시 물어 달라고 안내). 뷰 누락·없는 컬럼이면 스키마 노드부터 |
+| 의미 오류 | SQL 검증 실패, 실행 오류, `contract_type` 규칙 위반, 결과 검토 미달 | 오류를 넣어 SQL 재생성(3회 실패하면 다시 물어 달라고 안내). 뷰 누락·없는 컬럼이면 스키마 노드부터. 결과 검토 미달은 한 번만 다시 만들고, 그래도 안 되면 막지 않고 주의를 붙여 답함 |
 | 사용자 | 애매한 질문, 범위 밖 | 되묻기 / 범위 설명 |
 | 대체 불가 | LLM 장애 지속 | 안내 |
 
@@ -305,7 +313,7 @@ RDS 현황 (2026-11-29 확인)
 - 같은 상품이 GPU 1·2·4·8개 구성으로 GPU당 가격이 같게 여러 행 나온다. 분포·평균은 사업자별로 묶어야 쏠리지 않는다.
 - Nebius 1·8GPU 스팟 중복 정리(#26 항목)는 기준을 정하지 않았다.
 - Oracle은 리전 구분 없는 단일 가격이라 `region_code`·`country_code`가 NULL이다(collector가 일부러 비움).
-- 출처 표시 규칙(#26)은 공식 출처 우선만 넣었다.
+- `offer_latest`가 출처를 고르는 규칙(#26)은 공식 출처 우선만 넣었다. 답변 아래 출처는 이와 별개로 사업자별 공식 가격 페이지를 보여 준다(12-03).
 
 ## 쿼리 템플릿
 
@@ -349,14 +357,14 @@ RDS 현황 (2026-11-29 확인)
 | 차원 | 결정 |
 | --- | --- |
 | Transport | SSE. FE는 `fetch` + `ReadableStream`으로 받는다(EventSource는 GET만 돼 질문 본문을 못 보냄) |
-| Content | `type`으로 구분: `start`(thread_id·stream_id), `step`(템플릿 검색·스키마·SQL 생성·검증·실행), `template`(맞은 템플릿), `sql`, `result`(표), `token`, `metadata`(경로·적용 기준·행 수·잘림·출처·수집 시각), `done`, `error` |
+| Content | `type`으로 구분: `start`(thread_id·stream_id), `step`(질문 이해·템플릿 찾기·뷰 고르기·SQL 만들기·SQL 검사·조회·결과 검토·답변 쓰기), `template`(맞은 템플릿), `sql`, `result`(표), `token`, `metadata`(경로·적용 기준·SQL 조건·행 수·잘림·출처·수집 시각), `done`, `error` |
 | Lifecycle | 첫 이벤트 `start`로 대화 ID를 먼저 준다(중간에 끊겨도 FE가 ID를 가짐). 긴 단계는 `step` 이벤트와 heartbeat(`: keepalive`). 끝은 `done`. 사용자가 떠나면 LLM 호출은 바로 취소, DB 쿼리는 `statement_timeout`에 맡긴다 |
 
 - 요청 검증 실패는 HTTP 400/422로, 스트림이 시작된 뒤의 실패는 `error` 이벤트로 보낸다.
 - nginx: 응답 헤더 `X-Accel-Buffering: no`, FE nginx `/query/` location에 `proxy_buffering off`, `proxy_http_version 1.1`, `proxy_set_header Connection ""`, `proxy_read_timeout` 상향(기본 60초). Ingress도 버퍼링·타임아웃 확인. FE 레포는 직접 고친다.
 - 그래프 내부의 `astream`은 단일 프로세스 안의 이벤트이고, 이를 SSE 이벤트로 바꾸는 것은 FastAPI가 맡는다.
 - 요청은 Pydantic(`Message`)으로 검증하고, 이벤트는 `type`이 있는 dict로 보낸다. 새 type이 추가돼도 FE가 깨지지 않게 모르는 type은 무시한다.
-- 구현: `query-agent/app/main.py`(`POST /v1/messages`), 이벤트 표는 `query-agent/README.md`. `metadata`는 경로(route·템플릿/생성 path)·적용 기준(notes)·행 수·잘림과 출처(`sources`)·수집 시각 범위(`collected_at`)를 준다. 출처는 LLM이 아니라 코드가 붙인다(답변 뒤 `sources` 노드라 첫 토큰을 늦추지 않음): 결과에 사업자·모델·국가·계약 유형 열(별칭 포함)이 있으면 그 값, 없으면 라우터 조건으로 `lookup_sources`를 부른다. 현재 가격표(listed·fresh) 기준이라 `offer_latest`·`commitment_discount`만 쓴 답에만 붙이고, 이력·사라진 오퍼 질문과 0건 집계에는 붙이지 않는다. 시각은 UTC.
+- 구현: `query-agent/app/main.py`(`POST /v1/messages`), 이벤트 표는 `query-agent/README.md`. `metadata`는 경로(route·템플릿/생성 path)·적용 기준(notes)·SQL에서 코드로 뽑은 조건(`conditions`)·행 수·잘림과 출처(`sources`)·수집 시각 범위(`collected_at`)를 준다. 출처는 LLM이 아니라 코드가 붙인다(답변 뒤 `sources` 노드라 첫 토큰을 늦추지 않음): 결과에 사업자·모델·국가·계약 유형 열(별칭 포함)이 있으면 그 값, 없으면 라우터 조건으로 `lookup_sources`를 부른다. 현재 가격표(listed·fresh) 기준이라 `offer_latest`·`commitment_discount`만 쓴 답에만 붙이고, 이력·사라진 오퍼 질문과 0건 집계에는 붙이지 않는다. 시각은 UTC.
 - 로컬 측정: `start` 0.04초, 템플릿 미적중 질문의 첫 토큰 14초·완료 15초.
 - 배포: `query-agent/Dockerfile`, `query-agent/k8s/query-agent.yaml`, `.github/workflows/query-agent-deploy.yml`. 워커 1개, Pod 1개. 컨테이너 메모리는 앱과 MCP 자식 합쳐 약 210Mi.
 
@@ -372,7 +380,7 @@ RDS 현황 (2026-11-29 확인)
 - 대화는 query-agent `thread_id` 하나로 기억한다. '새 대화'를 누르면 버린다.
 - query-agent가 실패하면 패널이 오류 문구를 보여 준다. BE로 대신 답하는 폴백은 두지 않았다(필요해지면 추가).
 - 코드: FE `query-agent-client.js`(SSE·마크다운·출처), `spring-copilot.js`(패널).
-- 출처·수집 시각은 코드가 붙이고(`metadata.sources`·`collected_at`) 패널이 답 아래에 보여 준다. `metadata.notes`(적용 기준)는 SQL 생성 LLM이 쓰며 패널에는 아직 표시하지 않는다(답변 끝 "기준: …" 문장으로 대신).
+- 출처·수집 시각은 코드가 붙이고(`metadata.sources`·`collected_at`) 패널이 답 아래에 보여 준다. 출처는 사업자당 한 줄, 공식 가격 페이지 링크다(12-03. 전에는 수집 API 주소를 그대로 보여 줘 AWS처럼 리전마다 주소가 다른 사업자는 여러 줄이 됐고, 눌러도 쓸모가 없었다). `metadata.notes`(적용 기준)는 SQL 생성 LLM이 쓰며 패널에는 아직 표시하지 않는다(답변 끝 "기준: …" 문장으로 대신).
 - Slack(나중): query-agent 안에 Socket Mode 봇을 두고 같은 그래프를 부른다. Ingress 변경 없음. 스레드 ID를 대화 ID로 쓴다.
 
 ## 관측과 평가
@@ -395,7 +403,7 @@ RDS 현황 (2026-11-29 확인)
 
 - 질문 하나에 LLM 호출: 템플릿이 맞으면 4회(라우터, SQL 생성, 결과 검토, 답변), 안 맞으면 5회(+스키마 선택)와 답변 뒤 백그라운드 템플릿 생성 1회. 여기에 임베딩 1회와 재시도. 템플릿이 맞으면 스키마 선택과 템플릿 생성을 건너뛴다. 결과 검토는 적중 턴도 한다(12-03, 미달이면 템플릿을 버리고 다시 만듦. [코드 흐름](query-agent-code-flow.md) "의미 검증"). `SQL_REVIEW=off`면 검토를 하지 않는다. 경로별 토큰·지연을 재서 템플릿 효과를 수치로 본다.
 - 고정 부분을 프롬프트 앞에 둬 프롬프트 캐싱을 받는다. 캐싱되는 건 공통 지시문과 스키마 노드의 전체 뷰 목록이다. SQL 생성에 넣는 뷰 설명은 질문마다 조합이 달라 캐싱되지 않는다.
-- 노드별로 모델과 사고(thinking) 예산을 다르게 둔다. 라우터·SQL 생성처럼 형식이 정해진 노드는 작게.
+- 모델 설정은 세 개다. 라우터·스키마 선택은 `ROUTER_MODEL`, SQL 생성·답변·템플릿 생성은 `OPENAI_MODEL`, 결과 검토는 `REVIEW_MODEL`(없으면 `OPENAI_MODEL`. SQL을 만든 모델과 다르게 둬 자기 SQL을 봐주지 않게 함)(`llm.py`). 사고 예산은 따로 두지 않는다.
 - 노드에는 필요한 State만 넘긴다. 대화 이력이 매번 누적되지 않게 최근 턴만 잘라 넣는다.
 
 ## 검토하며 따져 본 것

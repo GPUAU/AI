@@ -98,7 +98,7 @@ price_certainty = 'firm' AND result_status = 'success' AND effective_usd_gpu_hou
 | original_currency, original_time_unit, raw_price_text | 원본 통화·단위·원문 |
 | effective_usd_gpu_hour, nominal_usd_gpu_hour | USD/GPU·시간 실효가, 명목가 |
 | effective_krw_gpu_hour, nominal_krw_gpu_hour, krw_per_usd, fx_reference_date | 원화 가격, 쓴 환율, 환율 기준일 |
-| source_type, source_url, primary_verified | 지금 가격의 출처 종류·링크(출처를 물으면 `listing_status = 'listed'`인 오퍼의 DISTINCT 출처). 제3자 저장본이면 공식 값과 같은지(true 같음 / false 그 사이 바뀜 / NULL 대조 불가) |
+| source_type, source_url, primary_verified | 지금 가격의 출처 종류·수집 주소(API·문서 원본. 출처를 물으면 `listing_status = 'listed'`인 오퍼의 DISTINCT 출처). 제3자 저장본이면 공식 값과 같은지(true 같음 / false 그 사이 바뀜 / NULL 대조 불가) |
 | listing_status, is_fresh, is_firm, is_computed | 공통 규칙 참고 |
 | is_comparable | BE 시장 비교의 조건이 모두 알려진 오퍼. BE 화면과 같은 기준으로 비교할 때만 쓴다 |
 
