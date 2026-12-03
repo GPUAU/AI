@@ -72,12 +72,12 @@ def test_report_uses_polished_sentences_and_verify_still_passes(tmp_path, detail
     _, s = done_session(tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
     before = build_report_html(s)
     sents = report_sentences(s)
-    mix = next(x for x in sents if "업계 기준" in x and "크게 다릅니다" in x)
-    assert mix in sents and all("<" not in x for x in sents)
-    complete, _ = _fake(lambda i, t: t.replace("크게 다릅니다", "부풀려 다릅니다"))
+    line = next(x for x in sents if "원가에서 뺐습니다" in x)
+    assert line in sents and all("<" not in x for x in sents)
+    complete, _ = _fake(lambda i, t: t.replace("원가에서 뺐습니다", "원가에서 부풀려 뺐습니다"))
     s.report_polish = P.polish_sentences(sents, complete)
     after = build_report_html(s)
-    assert "부풀려 다릅니다" in after and "부풀려" not in before
+    assert "부풀려 뺐습니다" in after and "부풀려" not in before
     assert "AI로 윤문" in after and "AI 서술 없음" in before
     assert "부풀려" not in build_report_html(s, polish=False)
     assert V.verify(s)[1] == []                                                    # 검증은 윤문 전 문장으로

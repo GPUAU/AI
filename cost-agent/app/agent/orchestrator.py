@@ -205,7 +205,7 @@ class CostAgent(SheetFlow):
         d = s.draft
         self._board(s, Step.ANALYZE, Status.WAITING, "청구서 해석 확인 대기")
         self._log(s, Step.ANALYZE, "ask",
-                  f"청구서를 읽으며 바꾼 해석 {len(d.interpretations)}개와 업계 기준과 다른 값 {len(d.bench)}개를 담당자에게 확인합니다.")
+                  f"청구서를 읽으며 바꾼 해석 {len(d.interpretations)}개와 국내 GPUaaS 참고치와 다른 값 {len(d.bench)}개를 담당자에게 확인합니다.")
         fields = [FieldSpec(name=f"interp:{i.code}", label=i.message, type="select", value="on",
                             options=[Option(value="on", label="적용"), Option(value="off", label="적용 안 함")],
                             hint=self._impact_text(i.impact)) for i in d.interpretations]
@@ -465,10 +465,10 @@ class CostAgent(SheetFlow):
         return FieldSpec(name="inhouse_annual", label="사내 인건비·판관비 (연간)", required=False, value=value, hint=hint)
 
     def _set_checks(self, s: AgentSession, step: Step, codes: set[str], found: list) -> None:
-        """기준선 경고를 바꿔 넣고 기록한다. 흐름은 막지 않는다."""
+        """국내 GPUaaS 참고치와 다른 값을 바꿔 넣고 참고로 기록한다. 경고(!)나 판정에는 넣지 않는다."""
         s.checks = [c for c in s.checks if c.code not in codes] + found
         for c in found:
-            self._log(s, step, "warn", c.message)
+            self._log(s, step, "think", f"참고: {c.message}")
 
     def _answer_assumptions(self, s: AgentSession, q: Question, ans: Answer) -> None:
         v = {f.name: ans.values.get(f.name, f.value) for f in q.fields}
@@ -504,9 +504,8 @@ class CostAgent(SheetFlow):
         self._set_checks(s, Step.ASSUMPTIONS, {"KW_PER_GPU"}, gpu_checks(s.draft.contract, a["gpu_count"]))
         if s.sheet is not None:
             self._set_checks(s, Step.ASSUMPTIONS, {"POWER_PER_GPU"}, self._power_check(s, a["gpu_count"]))
-        warn = [c.message for c in s.checks if c.code in ("KW_PER_GPU", "POWER_PER_GPU")]
-        self._board(s, Step.ASSUMPTIONS, Status.WARNING if warn else Status.DONE,
-                    f"{a['model_name']} {a['gpu_count']}장 · 마진 {a['target_rate']:.0%}", warn)
+        ref = [f"참고: {c.message}" for c in s.checks if c.code in ("KW_PER_GPU", "POWER_PER_GPU")]  # 참고치와 다른 값: '!' 없이 기록만
+        self._board(s, Step.ASSUMPTIONS, Status.DONE, f"{a['model_name']} {a['gpu_count']}장 · 마진 {a['target_rate']:.0%}", ref)
 
     # 4) 원가 계산 --------------------------------------------------------
     def _final_items(self, s: AgentSession) -> list[CostItemDraft]:
@@ -753,7 +752,7 @@ class CostAgent(SheetFlow):
         r, a = s.simulation, s.assumptions
         cost, cand = float(r["hourlyCost"]), float(r["candidatePrice"])
         self._board(s, Step.REVIEW, Status.RUNNING)
-        self._log(s, Step.REVIEW, "tool", "원가를 항목별로 나누고, 손익분기·민감도(가정을 하나씩 바꿔 원가 서버 재계산)·업계 구성비를 봅니다.")
+        self._log(s, Step.REVIEW, "tool", "원가를 항목별로 나누고, 손익분기·민감도(가정을 하나씩 바꿔 원가 서버 재계산)·국내 GPUaaS 참고치와의 원가 구성비를 봅니다.")
         rows, ok = breakdown(s.request or {}, r, a.get("fx_krw_per_usd"))
         for row in rows:
             row.refs = sorted({ref for it in s.final_items if it.item_type.value in row.item_types for ref in it.source_refs})

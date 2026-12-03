@@ -1,4 +1,4 @@
-"""업계 기준선 검사 — 청구서 해석을 다 통과해도 값이 상식에서 크게 벗어나면 짚는다. (설계 §4A-6)
+"""국내 GPUaaS 참고치 비교 — 청구서 해석을 다 통과해도 값이 참고치에서 크게 벗어나면 참고로 알린다 (판정·경고에는 넣지 않음). (설계 §4A-6)
 
 기준값은 증권사 리포트의 가정이다. 경고 범위가 넓어 환율·지역 차이는 결과를 바꾸지 않는다.
 - 현대차증권 인터넷/SW 산업분석 (2026-09-28) 표 16 코로케이션 MW당 손익, 표 18 GPUaaS MW당 손익
@@ -53,7 +53,7 @@ def bill_checks(items: list[CostItemDraft], currency: Currency | None, contract:
     if rent and _out(rent, RENT_BAND):
         out.append(BenchFinding(
             code="RENT_PER_KW", value=round(rent, 2), low=RENT_BAND[0], high=RENT_BAND[1], source=SRC_HD,
-            message=f"상면·임대 단가가 계약 kW당 월 {rent:,.0f}원으로 계산돼요. 업계 기준 26.3만~35만원과 크게 달라요. "
+            message=f"상면·임대 단가가 계약 kW당 월 {rent:,.0f}원으로 계산돼요. 국내 GPUaaS 참고치 26.3만~35만원과 크게 달라요. "
                     "금액 단위나 금액 열을 확인해 주세요."))
     power = _to_krw(_annual(items, ItemType.ELECTRICITY), currency) / 12 / kw
     if power and _out(power, POWER_BAND):
@@ -82,7 +82,7 @@ def cost_check(hourly_cost_usd: float) -> list[BenchFinding]:
     return [BenchFinding(
         code="COST_PER_GPU_HOUR", value=round(hourly_cost_usd, 4), low=COST_BAND[0], high=COST_BAND[1],
         source="현대차증권 표 18",
-        message=f"원가가 GPU·시간당 ${hourly_cost_usd:.2f}예요. 리포트 기준 약 $2.5와 크게 달라요. "
+        message=f"원가가 GPU·시간당 ${hourly_cost_usd:.2f}예요. 국내 GPUaaS 참고치 약 $2.5와 크게 달라요. "
                 "빠지거나 두 번 들어간 비용이 없는지 확인해 주세요.")]
 
 

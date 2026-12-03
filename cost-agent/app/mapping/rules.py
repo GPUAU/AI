@@ -192,12 +192,45 @@ def monthly_title(text: str) -> bool:
     return bool(MONTHLY_DOC.search(text)) and not _NOT_MONTHLY.search(text) and not any(w in low for w in YEAR_WORDS)
 
 
+# 표의 합계 줄 이름이 청구 기간을 가장 확실하게 말한다 ('월 합계'·'분기 합계'·'연간 합계')
+_TOTAL_PERIOD = re.compile(r"^\s*(월|분기|반기|연간|년간|연)\s*(?:공급가액\s*)?(?:합계|소계|청구\s*합계)")
+
+
+def total_period_label(doc: ExtractedDocument) -> tuple[str, str] | None:
+    """(기간 낱말, 줄 ref): 금액이 있는 줄 중 이름이 '월 합계'·'분기 합계'처럼 기간+합계인 첫 줄."""
+    for r in doc.rows:
+        if not r.numbers:
+            continue
+        label = next((str(c).strip() for c in r.cells if str(c).strip()), "")
+        if m := _TOTAL_PERIOD.match(label):
+            return m.group(1), r.ref
+    return None
+
+
+def _head_text(doc: ExtractedDocument, limit: int = 20) -> str:
+    """표가 시작하기 전(금액이 있는 첫 줄 앞)의 제목·안내 글. 표 아래 설명('연간 시설비는 월 × 12')은 청구 기간이 아니다."""
+    out = []
+    for r in doc.rows[:limit]:
+        if r.numbers and any(i > 0 for i in r.numbers):  # 금액 칸이 있는 줄부터는 표 본문
+            break
+        out.append(" ".join(r.cells))
+    return _norm(" ".join(out))
+
+
 def detect_period(doc: ExtractedDocument) -> Period | None:
-    """청구 기간을 원문(가리기 전)에서 판단한다. 'n월분'·'Oct 2026'처럼 월 단위 표현이 있으면 MONTH."""
+    """청구 기간을 원문(가리기 전)에서 판단한다. 'n월분'·'Oct 2026'처럼 월 단위 표현이 있으면 MONTH.
+
+    순서: 표의 합계 줄 이름('월 합계' → 월, '분기 합계' → 월 단위 청구 + 개월 수 3은 read_meta가) → 제목 → 표 앞의 글.
+    표 아래 설명 문장의 '연간 시설비는 …'이나 '연간 계약 기준으로 분기마다 정산'을 보고 연간 청구서로 읽으면
+    월·분기 금액이 그대로 연간 값이 되어 원가가 4~12배 작아진다.
+    """
     text = _norm(" ".join(" ".join(r.cells) for r in doc.rows[:20])).replace("bimonthly", "")
+    total = total_period_label(doc)
+    if total:
+        return Period.YEAR if total[0] in ("연간", "년간", "연") else Period.MONTH
     if monthly_title(title_text(doc)):  # 제목만 본다 (본문 표·문장의 '월 사용료 × 12개월'은 아님)
         return Period.MONTH
-    if any(w in text for w in YEAR_WORDS):
+    if any(w in _head_text(doc).replace("bimonthly", "") for w in YEAR_WORDS):
         return Period.YEAR
     if any(w in text for w in MONTH_WORDS) or re.search(r"[0-9]{1,2}\s*월분|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+20[0-9]{2}|20[0-9]{2}-[01][0-9](?![0-9-])", text):
         return Period.MONTH

@@ -165,14 +165,16 @@ def test_rule_table(kw, sess, code, level):
     assert fs[code].level == level
 
 
-def test_odd_mix_and_bench_warn():
+def test_reference_mix_and_bench_are_not_findings():
+    """국내 GPUaaS 참고치와 원가 구성비가 크게 다르거나 참고치 밖 값이 있어도 발견 사항(조건부·!)으로 올리지 않는다."""
     rows = [BreakdownRow(group="공간", annual_usd=90, hourly_usd=0, share=0),
             BreakdownRow(group="전력", annual_usd=10, hourly_usd=0, share=0)]
     ap = clean_approval(breakdown=rows, benchmark=benchmark_shares(rows))
     s = session()
     s.checks = [__import__("app.models", fromlist=["BenchFinding"]).BenchFinding(
         code="KW_PER_GPU", message="x", value=1, low=1.2, high=3.5, source="s")]
-    assert {"ODD_MIX", "BENCH_WARN"} <= codes(s, ap)
+    assert not {"ODD_MIX", "BENCH_WARN"} & codes(s, ap)
+    assert ap.benchmark[0]["ref_share"] == 0.36  # 보고서 비교용 참고치는 그대로 계산한다
 
 
 def test_discount_suggestion_when_discount_equals_margin():
