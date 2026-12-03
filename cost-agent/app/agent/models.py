@@ -192,6 +192,11 @@ class AgentSession(BaseModel):
     docs: list[dict] = Field(default_factory=list)  # {name, kind, reason}
     sheet: CostSheet | None = None  # 원가 기준표
     sheet_answers: dict[str, dict] = Field(default_factory=dict)  # 칸 → 담당자 답
+    answered: list[str] = Field(default_factory=list)  # 담당자가 답한 질문 단계 (이전 단계로 돌아가기의 대상)
+    prev_discounts: dict[int, float] = Field(default_factory=dict)  # 돌아가서 다시 물을 때 채워 둘 할인율
+    prev_sheet_answers: dict[str, dict] = Field(default_factory=dict)  # 돌아가서 다시 물을 때 채워 둘 기준표 답
+    prev_missing_answers: dict[str, dict] = Field(default_factory=dict)  # 돌아가서 다시 물을 때 채워 둘 누락 항목 답
+    fix_context: list[dict] = Field(default_factory=list)  # 승인 검토에서 '돌아가서 고치기'로 온 이유와 할 일
     positions: dict[str, dict[str, dict]] = Field(default_factory=dict)  # 문서 → PDF 쪽 → 표 머리글·끝 줄 (보고서 위치 표기용)
     sheet_hits: list[dict] = Field(default_factory=list)  # 부서 문서에서 뽑은 칸 값 (재시작해도 기준표를 다시 만들 수 있게)
     primary_bill: str | None = None  # ANALYZE 단계가 다루는 청구서 (첫 청구서)

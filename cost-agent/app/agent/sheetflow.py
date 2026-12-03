@@ -134,12 +134,33 @@ class SheetFlow:
                     FieldSpec(name=f"cell:{key}", label="금액 (원)", required=False, show_for=["amount"],
                               hint="1회 금액" if spec.period == "ONE_TIME" else "연간 금액"),
                 ]
+        self._prefill_sheet(s, fields)
         self._board(s, Step.MISSING, Status.WAITING, f"확인할 칸 {len(keys)}개")
         self._log(s, Step.MISSING, "ask", f"기준표에서 비었거나 문서끼리 다른 칸 {len(keys)}개를 담당자에게 확인합니다: "
                                           + ", ".join(SPEC[k].label for k in keys))
         return Question(id=self._qid(), step=Step.MISSING, title=f"기준표를 확인해 주세요 — 확인할 칸 {len(keys)}개",
                         text="비어 있는 칸은 금액을 넣거나 포함·제외를 고르고, 문서마다 다른 칸은 맞는 값을 골라 주세요.",
                         fields=fields, submit_label="이대로 계속")
+
+    @staticmethod
+    def _prefill_sheet(s: AgentSession, fields: list[FieldSpec]) -> None:
+        """이전 단계로 돌아와 다시 묻는 경우: 담당자가 골랐던 값·넣었던 금액을 그대로 채워 둔다."""
+        by = {f.name: f for f in fields}
+        for key, rec in s.prev_sheet_answers.items():
+            sel, amt, choice = by.get(f"cell:{key}"), by.get(f"amount:{key}"), by.get(f"choice:{key}")
+            if choice is not None:  # 빈 칸: 금액 입력 / 포함 / 제외
+                choice.value = "amount" if rec["choice"] == "manual" else rec["choice"]
+                if rec["choice"] == "manual" and sel is not None:
+                    sel.value = rec.get("value")
+            elif sel is not None and sel.type == "select":  # 충돌 칸: 고른 후보 / 직접 입력
+                if rec["choice"] == "manual":
+                    sel.value = "manual"
+                    if amt is not None:
+                        amt.value = rec.get("value")
+                else:
+                    hit = next((o.value for o in sel.options if o.label.startswith(f"{rec.get('text')} ({rec.get('doc')})")), None)
+                    if hit is not None:
+                        sel.value = hit
 
     def _answer_sheet(self, s: AgentSession, q: Question, ans: Answer) -> None:
         defaults = {f.name: f.value for f in q.fields}
