@@ -375,7 +375,10 @@ def test_gpu_check_warns_without_blocking(Agent, tmp_path, detailed_doc):
     s = agent.answer(s.id, Answer(question_id=s.question.id, values=assumptions(gpu_count=64)))
     assert {c.code for c in s.checks} == {"KW_PER_GPU", "COST_PER_GPU_HOUR"}
     assert seen  # 막지 않고 원가 계산까지 진행
-    assert any(e.kind == "warn" and "계약전력 ÷ GPU 수" in e.message for e in s.events)
+    # 국내 GPUaaS 참고치와 다른 값은 '참고'로만 남기고 경고(!)로 띄우지 않는다
+    assert any(e.kind == "think" and e.message.startswith("참고: 계약전력 ÷ GPU 수") for e in s.events)
+    assert not any(e.kind == "warn" and "계약전력 ÷ GPU 수" in e.message for e in s.events)
+    assert next(b for b in s.board if b.key == Step.ASSUMPTIONS).status.value == "DONE"
 
 
 def test_inhouse_in_other_currency_keeps_existing_operations(Agent, tmp_path):
@@ -496,27 +499,29 @@ def real_backend(seen=None):
     return BackendClient("http://be", transport=httpx.MockTransport(handler)), seen
 
 
-def to_review(Agent, tmp_path, d, **assume):
+def to_review(Agent, tmp_path, d, gpus=504, **assume):
     backend, seen = real_backend()
     agent = Agent(BillService(RulesMapper(), TemplateStore(tmp_path)), backend)
-    s = agent.start(d, Goal(model_id="29", gpu_count=504))
+    s = agent.start(d, Goal(model_id="29", gpu_count=gpus))
     for _ in range(12):
         if s.question is None or s.question.step == Step.REVIEW:
             break
         q = s.question
-        ans = (Answer(question_id=q.id, values=assumptions(gpu_count=504, **assume)) if q.step == Step.ASSUMPTIONS
+        ans = (Answer(question_id=q.id, values=assumptions(gpu_count=gpus, **assume)) if q.step == Step.ASSUMPTIONS
                else suggested(q))
         s = agent.answer(s.id, ans)
     return agent, s, seen
 
 
 def test_review_card_after_terms(Agent, tmp_path, detailed_doc):
-    agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
+    agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"), gpus=256)
     assert s.question.step == Step.REVIEW and s.question.title.startswith("승인 전 확인 — 막는 것")
     f = {x.name: x for x in s.question.fields}
-    assert f["finding:ODD_MIX"].meta["kind"] == "note" and "reason:ODD_MIX" not in f  # 참고는 확인만
-    assert {o.value for o in f["finding:ODD_MIX"].options} == {"ack", "fix"}
+    assert f["finding:THIN_BREAKEVEN"].meta["kind"] == "note" and "reason:THIN_BREAKEVEN" not in f  # 참고는 확인만
+    assert {o.value for o in f["finding:THIN_BREAKEVEN"].options} == {"ack", "fix"}
     assert s.approval.breakdown_ok and s.approval.verdict in ("조건부", "재검토")
+    # 국내 GPUaaS 참고치(원가 구성비)는 보고서 비교용: 발견 사항으로 올리지 않는다
+    assert s.approval.benchmark and not {"ODD_MIX", "BENCH_WARN"} & {x.code for x in s.approval.findings}
     assert {r.group for r in s.approval.breakdown} >= {"공간", "전력", "운영", "감가상각"}
 
 
@@ -528,16 +533,15 @@ def test_reference_only_review_needs_no_typing(Agent, tmp_path, detailed_doc):
 
 
 def test_fix_reruns_review(Agent, tmp_path, detailed_doc):  # Review Focus 4
-    agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"))
+    agent, s, _ = to_review(Agent, tmp_path, detailed_doc("bill_r1_kr_metered_krw.xlsx"), gpus=256)
+    before = s.approval
     vals = {f.name: "확인" for f in s.question.fields if f.name.startswith("reason:")}
-    vals["finding:ODD_MIX"] = "fix"
+    vals["finding:THIN_BREAKEVEN"] = "fix"
     s = agent.answer(s.id, Answer(question_id=s.question.id, values=vals))
-    assert s.question.step == Step.ASSUMPTIONS
-    s = agent.answer(s.id, Answer(question_id=s.question.id, values=assumptions(
-        gpu_count=504, acquisition_amount=750000, depreciation_years=5)))
+    assert s.question.step == Step.TERMS  # 고칠 단계(기간별 가격)로 돌아간다
+    s = agent.answer(s.id, Answer(question_id=s.question.id, values={f.name: 0 for f in s.question.fields}))
     for _ in range(6):
         if s.question is None or s.question.step == Step.REVIEW:
             break
         s = agent.answer(s.id, suggested(s.question))
-    dep = {r.group: r.annual_usd for r in s.approval.breakdown}["감가상각"]
-    assert dep == pytest.approx(750000 / 5)  # 고친 가정으로 승인 검토를 다시 했다
+    assert s.approval is not before and all(t.discount_rate == 0 for t in s.terms)  # 고친 할인율로 승인 검토를 다시 했다

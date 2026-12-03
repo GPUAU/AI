@@ -29,6 +29,8 @@ class SheetFlow:
     # ------------------------------------------------------------------ 준비
     def _prepare_docs(self, s: AgentSession, docs: list[ExtractedDocument]) -> None:
         """문서 종류를 정하고 칸을 뽑는다. 청구서 한 장이면 아무것도 하지 않는다 (기존 흐름)."""
+        from ..positions import table_spans
+        s.positions = {d.file_name: table_spans(d) for d in docs}  # PDF 표 행을 표 머리글 기준으로 보이게
         kinds = [(d, *classify_doc(d)) for d in docs]
         if len(docs) == 1 and kinds[0][1] == DocKind.BILL:
             self._docs[s.id] = docs[0]
@@ -190,7 +192,7 @@ class SheetFlow:
         c = s.sheet.cells
 
         def src(key):
-            docs = sorted({x.doc for x in c[key].sources})
+            docs = list(dict.fromkeys(x.doc for x in c[key].sources))  # 기준표의 출처 순서(맡은 부서 → 문서 번호) 그대로
             return f"{' · '.join(docs)} · 사내 문서" if docs and docs != [MANUAL] else MANUAL
 
         out = []

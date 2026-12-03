@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import re
+
 import math
 
 from .costsheet import KEY_OF_ITEM, SPEC, Cell, CostSheet, Source, add_component, empty_sheet
@@ -45,11 +47,32 @@ def _bill_hits(doc: str, draft: BillDraft) -> tuple[list[FieldHit], list[str]]:
         sheet, _, row = ref.partition("!")
         page = int(sheet[:-1]) if sheet.endswith("쪽") and sheet[:-1].isdigit() else None
         v = Value(float(it.amount), "원" if cur == "KRW" else "USD", cur, f"{it.amount:,.0f}")
-        hits.append(FieldHit(key, v, Source(doc=doc, page=page, row=int(row) if row.isdigit() else 0, text=v.text), "bill"))
+        # 청구서 값은 연간 환산 금액: 원문 금액(줄 합)과 배수를 남겨 검산할 수 있게 한다. 열은 비워 둔다(col=-1)
+        raw = sum(l.amount or 0 for l in draft.lines if l.ref in it.source_refs and l.item_type == it.item_type)
+        how = (f"원문 {raw:,.0f} × {it.amount / raw:.4g} = 연간 {it.amount:,.0f}" if raw and abs(it.amount / raw - 1) > 1e-9
+               else f"원문 연간 {it.amount:,.0f}")
+        hits.append(FieldHit(key, v, Source(doc=doc, page=page, row=int(row) if row.isdigit() else 0, col=-1, text=how), "bill"))
     return hits, included
 
 
+def _doc_no(doc: str) -> tuple[int, str]:
+    m = re.match(r"(\d+)", doc or "")
+    return (int(m.group(1)) if m else 10**6, doc or "")
+
+
+def source_order(sources: list[Source], owner: str = "") -> list[Source]:
+    """여러 문서가 같은 값을 냈을 때 출처 순서: 그 칸을 맡은 부서(owner) 문서 → 문서 번호(01, 02, …) → 쪽 → 줄.
+    올린 순서와 상관없이 늘 같은 순서가 되게 한다 (기준표·보고서·화면 공통)."""
+    owners = [o for o in (owner or "").split("·") if o]  # '구매팀·재무회계팀'이면 구매팀 → 재무회계팀 순
+
+    def rank(doc: str) -> int:
+        return next((i for i, o in enumerate(owners) if o in (doc or "")), len(owners))
+    return sorted(sources, key=lambda x: (rank(x.doc), *_doc_no(x.doc), x.page or 0, x.row))
+
+
 def _set(cell: Cell, group: list[FieldHit], grade: str) -> None:
+    order = {id(x): i for i, x in enumerate(source_order([h.source for h in group], cell.owner))}
+    group = sorted(group, key=lambda h: order[id(h.source)])
     first = group[0].value
     if all(same_value(first, h.value) for h in group[1:]):
         cell.value = first.text if first.unit in ("model", "method") else first.number

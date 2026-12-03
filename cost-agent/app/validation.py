@@ -138,6 +138,8 @@ def aggregate(lines: list[MappedLine], currency: Currency | None, default_period
             continue
         period = l.period or default_period or Period.MONTH
         item = l.item_type
+        if item == ItemType.ACQUISITION:  # 취득비는 1회성: 청구 기간(월·분기)으로 연간화하지 않는다
+            period = Period.ONE_TIME
         amount = l.amount
         if period == Period.ONE_TIME:
             if item != ItemType.ACQUISITION:

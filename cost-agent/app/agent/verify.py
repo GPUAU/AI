@@ -20,8 +20,6 @@ def _risk_conditions(s) -> list[tuple[str, str]]:
     a = s.assumptions or {}
     if (a.get("grades") or {}).get("acquisition_amount") == "예시값":
         out.append(("acq_example", "서버·GPU 취득비가 리포트 예시값이에요 — 견적서 값으로 바꿔야 해요"))
-    for b in list(getattr(s.draft, "bench", []) if s.draft else []) + list(s.checks):
-        out.append((f"bench:{b.code}", f"업계 기준선 경고: {b.message}"))
     for g, rec in s.missing_answers.items():
         if rec.get("choice") == "exclude":
             out.append((f"excluded:{g}", f"'{g}' 비용을 빼고 계산했어요 (불완전 원가)"))
@@ -33,6 +31,11 @@ def _risk_conditions(s) -> list[tuple[str, str]]:
     if s.mismatch_ok:
         out.append(("mismatch", "청구서 총액과 원가 합계가 맞지 않는 것을 알고 진행했어요"))
     return out
+
+
+def reference_notes(s) -> list[str]:
+    """국내 GPUaaS 참고치와 다른 값: 리스크가 아니라 참고로만 보고서에 싣는다 (판정·경고에 넣지 않음)."""
+    return [b.message for b in list(getattr(s.draft, "bench", []) if s.draft else []) + list(s.checks)]
 
 
 def risks(s) -> list[str]:

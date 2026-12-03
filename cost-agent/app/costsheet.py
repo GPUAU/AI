@@ -112,7 +112,7 @@ def to_cost_items(sheet: CostSheet) -> list[CostItemDraft]:
         c, spec = sheet.cells[key], SPEC[key]
         if c.status == "conflict":
             raise ValueError(f"'{spec.label}' 칸의 값이 문서마다 달라요. 먼저 골라 주세요.")
-        refs = [f"{s.doc}!{s.row}" for s in c.sources]
+        refs = [f"{s.doc}!{s.page}쪽!{s.row}" if s.page else f"{s.doc}!{s.row}" for s in c.sources]
         if c.status == "filled" and isinstance(c.value, (int, float)):
             period = Period.ONE_TIME if spec.period == "ONE_TIME" else Period.YEAR
             out.append(CostItemDraft(item_type=spec.be_item, status=ItemStatus.USER_INPUT, amount=float(c.value),
@@ -141,4 +141,41 @@ def assumption_values(sheet: CostSheet) -> dict[str, Any]:
         if f.key in ("gpu_count", "depreciation_years") and isinstance(v, float) and v.is_integer():
             v = int(v)
         out[_ASSUMPTION_NAMES.get(f.key, f.key)] = v
+    return out
+
+
+# 기준표 칸 → 가정값 이름. 담당자가 가정값 확인에서 문서 값을 고치면 보고서 기준표에도 고친 값이 보여야 한다.
+_OVERRIDE_KEYS = {"gpu_count": "gpu_count", "depreciation_years": "depreciation_years", "utilization": "utilization",
+                  "target_rate": "target_rate", "pricing_method": "pricing_method", "fx_krw_per_usd": "fx_krw_per_usd",
+                  "acquisition": "acquisition_amount", "gpu_model": "model_name"}
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def sheet_overrides(sheet: CostSheet | None, assumptions: dict | None) -> dict[str, tuple[Any, Any]]:
+    """담당자가 진행 중(가정값 확인·시장 비교에서 마진 조정 등) 문서 값과 다르게 정한 칸: {칸: (문서 값, 고친 값)}. 충돌 칸은 담당자 선택 흐름이 따로 있어 뺀다."""
+    a = assumptions or {}
+    if sheet is None or not a.get("confirmed"):
+        return {}
+    out: dict[str, tuple[Any, Any]] = {}
+    for key, name in _OVERRIDE_KEYS.items():
+        c, v = sheet.cells.get(key), a.get(name)
+        if c is None or v is None or v == "" or c.status == "conflict":
+            continue
+        if key == "gpu_model":
+            changed = c.value is not None and not str(c.value).upper().startswith(str(v).upper())
+        elif key == "pricing_method":
+            changed = str(c.value or "") != str(v)
+        else:
+            dv, nv = _num(c.value), _num(v)
+            changed = dv is None or nv is None or abs(dv - nv) > 1e-9 * max(1.0, abs(nv))
+        if key == "acquisition" and (a.get("acquisition_currency") or "KRW") != (c.currency or "KRW"):
+            changed = True
+        if changed:
+            out[key] = (c.value, v)
     return out
