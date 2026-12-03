@@ -70,15 +70,6 @@ def summary(summarize: Callable[[list], dict]):
     return evaluator
 
 
-def backfill_summary(client, experiment: str, results: list, summarize: Callable[[list], dict]) -> int:
-    """요약 기록이 실패한 실험에 결과 파일로 요약 점수를 다시 붙인다."""
-    project = client.read_project(project_name=experiment)
-    scores = summary_scores(summarize(results))
-    for s in scores:
-        client.create_feedback(run_id=None, project_id=project.id, key=s["key"], score=s["score"])
-    return len(scores)
-
-
 async def run_experiment(client, every: list[dict], items: list[dict], target: Callable[[dict], Awaitable[dict]],
                          summarize: Callable[[list], dict], meta: dict, concurrency: int) -> tuple[list[dict], str]:
     """데이터셋을 yaml 전체(every)에 맞추고 items만 실험으로 돌린다. (문항별 결과, 실험 이름). 결과 순서는 items 순서."""

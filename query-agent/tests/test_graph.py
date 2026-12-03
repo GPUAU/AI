@@ -83,7 +83,6 @@ def steps(events):
 
 async def test_happy_path(settings):
     llm = FakeLLM(router=[route(model="H100")], schema=[{"views": ["offer_latest"]}],
-                  template=[{"template_sql": GOOD_SQL.replace("'H100'", ":model")}],
                   sql=[{"sql": GOOD_SQL, "notes": ["사업자별 최저가"]}], answer=["H100 최저가는 …"])
     (events,), state = await run(settings, llm, "H100 온디맨드 최저가")
     assert steps(events) == ["start_turn", "router", "template_search", "schema", "make_sql",
@@ -108,7 +107,7 @@ async def test_result_not_kept_in_checkpoint_history(settings):
     """체크포인트는 턴 끝에만 남는다. 노드마다 남기면 finish가 지운 조회 결과가 이력에 남는다."""
     any_rows = "SELECT provider_name, contract_type FROM offer_latest ORDER BY 1, 2 LIMIT 3"  # 신선도와 무관하게 행이 나옴
     llm = FakeLLM(router=[route(model="H100")] * 2, schema=[{"views": ["offer_latest"]}] * 2,
-                  template=[{"template_sql": "…"}] * 2, sql=[{"sql": any_rows, "notes": []}] * 2,
+                  sql=[{"sql": any_rows, "notes": []}] * 2,
                   answer=["첫 답", "둘째 답"])
     async with connect(build_server(settings)) as tools:
         graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
@@ -126,7 +125,7 @@ async def test_unknown_filter_value_regenerates_once(settings):
     """0건이고 필터 값이 데이터에 없으면(모델명 오타) 있는 값을 주고 한 번 다시 만든다."""
     typo, fixed = ("SELECT count(*) AS n FROM offer_latest WHERE model_name = 'H10'",
                    "SELECT count(*) AS n FROM offer_latest WHERE model_name = 'H100'")
-    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": fixed}],
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}],
                   sql=[{"sql": typo, "notes": []}, {"sql": fixed, "notes": []}], answer=["ok"])
     (events,), _ = await run(settings, llm, "q")
     error = last(events, "retry")["error"]
@@ -300,7 +299,7 @@ def test_similar_values():
 
 
 async def test_invalid_sql_regenerates(settings):
-    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}],
                   sql=[{"sql": "SELECT pg_sleep(1)", "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
     (events,), state = await run(settings, llm, "q")
     assert [e["error"].split(":")[0] for e in events if e["type"] == "retry"] == ["검증 실패(function_not_allowed)"]
@@ -310,7 +309,6 @@ async def test_invalid_sql_regenerates(settings):
 
 async def test_unselected_view_goes_back_to_schema(settings):
     llm = FakeLLM(router=[route()], schema=[{"views": ["price_history"]}, {"views": ["offer_latest"]}],
-                  template=[{"template_sql": "a"}, {"template_sql": "b"}],
                   sql=[{"sql": GOOD_SQL, "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
     (events,), _ = await run(settings, llm, "q")
     assert steps(events).count("schema") == 2 and steps(events).count("make_sql") == 2
@@ -319,21 +317,21 @@ async def test_unselected_view_goes_back_to_schema(settings):
 
 async def test_missing_column_goes_back_to_schema(settings):
     bad = "SELECT no_such_col FROM offer_latest"
-    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}] * 2, template=[{"template_sql": "…"}] * 2,
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}] * 2,
                   sql=[{"sql": bad, "notes": []}, {"sql": GOOD_SQL, "notes": []}], answer=["ok"])
     (events,), _ = await run(settings, llm, "q")
     assert "실행 오류(schema)" in last(events, "retry")["error"] and steps(events).count("schema") == 2
 
 
 async def test_gives_up_after_max_attempts(settings):
-    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}],
                   sql=[{"sql": "SELECT pg_sleep(1)", "notes": []}] * MAX_ATTEMPTS)
     (events,), _ = await run(settings, llm, "q")
     assert steps(events)[-2:] == ["give_up", "finish"] and last(events, "answer")["answer"] == GIVE_UP_ANSWER
 
 
 async def test_timeout_is_not_retried(settings):
-    llm = FakeLLM(router=[route()], schema=[{"views": ["price_history"]}], template=[{"template_sql": "…"}],
+    llm = FakeLLM(router=[route()], schema=[{"views": ["price_history"]}],
                   sql=[{"sql": SLOW_SQL, "notes": []}])
     (events,), _ = await run(settings, llm, "q")
     assert last(events, "answer")["answer"] == TIMEOUT_ANSWER and "make_sql" == steps(events)[4]
@@ -343,7 +341,7 @@ async def test_timeout_is_not_retried(settings):
 async def test_clarify_and_follow_up_keeps_context(settings):
     llm = FakeLLM(router=[route("clarify", "가격 알려줘", "어떤 GPU 모델인가요?"),
                           route(question="H100 온디맨드 최저가", model="H100", contract_type="on_demand")],
-                  schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
+                  schema=[{"views": ["offer_latest"]}],
                   sql=[{"sql": GOOD_SQL, "notes": []}], answer=["ok"])
     (first, second), state = await run(settings, llm, "가격 알려줘", "H100 온디맨드")
     assert steps(first) == ["start_turn", "router", "finish"]
@@ -362,7 +360,7 @@ async def test_sensitive_input_never_reaches_llm(settings):
 
 async def test_db_down_is_not_retried(settings):
     """MCP 쪽 DB 연결 실패는 SQL을 다시 만들어도 같아 바로 안내한다."""
-    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}], template=[{"template_sql": "…"}],
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}],
                   sql=[{"sql": GOOD_SQL, "notes": []}])
     async with connect(build_server(settings)) as tools:
         real = tools.call
@@ -398,6 +396,6 @@ async def test_no_sources_for_history_views(settings):
     """출처 조회는 현재 가격표 기준이라 이력 뷰를 쓴 답에는 붙이지 않는다."""
     sql = "SELECT provider_name, effective_usd_gpu_hour FROM price_history WHERE contract_type = 'on_demand' LIMIT 3"
     llm = FakeLLM(router=[route(model="H100")], schema=[{"views": ["price_history"]}],
-                  template=[{"template_sql": sql}], sql=[{"sql": sql, "notes": []}], answer=["이력"])
+                  sql=[{"sql": sql, "notes": []}], answer=["이력"])
     (events,), _ = await run(settings, llm, "H100 가격 이력")
     assert last(events, "result")["row_count"] > 0 and last(events, "answer")["sources"] == []
