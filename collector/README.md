@@ -15,7 +15,6 @@
 | `src/gpu_collector/erd/fx/` | 환율 매일 수집·백필(한국수출입은행, `collect.py`) |
 | `src/gpu_collector/` | 공통 모듈: HTTP 조회(`fetch`), 파일 캐시(`download`), 비밀값(`env`), AWS 가격 파일 파서(`aws_offer`, `aws_savings`) |
 | `tests/erd/` | 사업자별·스키마 테스트. `support.py`가 임시 DB를 만들고 지운다 |
-| `scripts/migrate_data.sh` | 예전 스키마 DB의 데이터를 현재 스키마 DB로 옮기기 |
 | `.env.example` | 환경 변수 이름 예시 |
 
 ## 수집 대상
@@ -111,16 +110,6 @@ gunzip -c gpu_erd_20261123_v2.sql.gz | psql -v ON_ERROR_STOP=1 "$DATABASE_URL"
 
 - 2026-11-19 덤프와 2026-11-23(v2 아님) 덤프는 같은 스키마지만 데이터가 적어 새 덤프를 쓴다. 그 이전 덤프는 제약 보강 전 스키마라 쓰지 않는다.
 - 이미 `gpu_erd`가 있으면 `DROP DATABASE gpu_erd WITH (FORCE)` 후 다시 만든다.
-
-### 예전 스키마 DB를 현재 스키마로 옮기기
-
-예전 스키마로 쌓인 DB가 있으면 데이터만 현재 스키마 DB로 옮긴다. 대상은 비어 있는 DB여야 한다.
-
-```bash
-scripts/migrate_data.sh <원본 DB URL> <대상 DB URL>
-```
-
-DDL만 적용한 뒤 기준 정보까지 원본 ID 그대로 옮기고(seed는 적용하지 않음), 테이블 건수와 identity 시퀀스를 원본과 비교한다.
 
 ## 테스트
 

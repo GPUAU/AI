@@ -22,5 +22,4 @@ services:
       retries: 30
 
 volumes:
-  gpuau_ai_pgdata:    # 예전 PostgreSQL 17 데이터(보관용, 지우지 않음)
   gpuau_ai_pgdata18:
