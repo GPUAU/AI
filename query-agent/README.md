@@ -29,7 +29,7 @@ uv run python -m app.eval_diff 20261203-101500 20261203-113000
 - `--label`은 실험 이름 앞부분, `--local`은 LangSmith에 기록하지 않는다. `eval_diff`는 두 실행(eval/results의 id)에서 문항별로 바뀐 것을 보여 준다.
 - 화면: LangSmith → Datasets & Experiments → `query-agent-eval` → Experiments. 실험 두 개를 골라 Compare.
 - 지금 가격 대상이 0개인 DB(48시간 지난 덤프)면 평가가 시작하지 않는다. 비교할 두 실행은 같은 덤프로 만료 전에 돌린다.
-- 지표 뜻은 [평가 문서](../docs/query-agent-evaluation.md) "계측".
+- 지표 뜻은 [평가 문서](../docs/query-agent-evaluation.md) "계측", 시험 종류와 비교 규칙은 [테스트 절차](../docs/query-agent-eval-process.md).
 
 ### 로컬 테스트 DB
 
