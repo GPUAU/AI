@@ -353,7 +353,7 @@ async def main(only: set[str] | None, concurrency: int, label: str | None = None
     llm = OpenAILLM(settings)
     # 답변 심사는 테스트 대상과 따로 고정한다(모델을 바꿔 비교할 때 자기 답을 자기가 채점하지 않게)
     judge_model = os.getenv("JUDGE_MODEL") or settings.model
-    judge_llm = OpenAILLM(replace(settings, model=judge_model, router_model=judge_model))
+    judge_llm = OpenAILLM(replace(settings, model=judge_model, router_model=judge_model, review_model=judge_model))
     sem = asyncio.Semaphore(concurrency)
     async with connect() as tools:
         fresh = await tools.call("run_query", {"sql": FRESH_SQL})
@@ -366,6 +366,7 @@ async def main(only: set[str] | None, concurrency: int, label: str | None = None
         background = Background()
         graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools), background)
         meta = {"run_id": run_id, "model": llm.settings.model, "router_model": llm.settings.router_model,
+                "review_model": llm.settings.review_model or llm.settings.model,
                 "judge_model": judge_model, "templates": bool(os.getenv("EMBEDDING_MODEL")), "count": len(items),
                 "label": label, "only": ",".join(sorted(only)) if only else None, "concurrency": concurrency,
                 "fresh_offers": fresh_offers, "data_checked_at": str(checked_at), **environment()}
@@ -463,7 +464,8 @@ def report(meta: dict, results: list) -> str:
     by_status = {s: sum(r["status"] == s for r in results) for s in ("통과", "실패", "보류", "오류")}
     s = summarize(results)
     lines = [f"# query-agent 평가 {meta['run_id']}", "",
-             f"모델 `{meta['model']}` (라우터 `{meta['router_model']}`, 심사 `{meta.get('judge_model', meta['model'])}`), "
+             f"모델 `{meta['model']}` (라우터 `{meta['router_model']}`, 결과 검토 `{meta.get('review_model')}`"
+             f"{'' if meta.get('sql_review', True) else ' 꺼짐'}, 심사 `{meta.get('judge_model', meta['model'])}`), "
              f"{meta['count']}문항", "",
              "| 항목 | 결과 |", "| --- | --- |",
              f"| 종합 | 통과 {by_status['통과']} · 실패 {by_status['실패']} · 보류 {by_status['보류']} · 오류 {by_status['오류']} |",

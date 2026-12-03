@@ -47,6 +47,8 @@ class OpenAILLM:
         self.settings = settings
 
     def model(self, task: str) -> str:
+        if task == "review":
+            return self.settings.review_model or self.settings.model
         return self.settings.router_model if task in LIGHT_TASKS else self.settings.model
 
     async def json(self, task: str, system: str, user: str, schema: dict) -> dict:

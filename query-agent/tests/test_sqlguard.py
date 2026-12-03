@@ -159,3 +159,9 @@ def test_views_in_template_with_placeholders():
     tpl = ("SELECT provider_name FROM offer_latest o JOIN price_history p USING (offer_id) "
            "WHERE model_name = :model AND collected_date_kst >= now()::date - :days")
     assert views_in(tpl) == {"offer_latest", "price_history"}
+
+
+def test_review_cases_pass_the_guard():
+    """결과 검토 시험(app.eval_review)의 SQL은 검증기를 통과해야 검토까지 간다."""
+    from app.eval_review import CASES
+    assert all(validate_sql(sql).ok for _, sql, _, _ in CASES)
