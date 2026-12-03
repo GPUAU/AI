@@ -44,7 +44,7 @@ class StreamingLLM(FakeLLM):
 
 def sql_script(llm_cls=FakeLLM, answer="H100 최저가는 …", **extra):
     return llm_cls(router=[route(model="H100")] * 3, schema=[{"views": ["offer_latest"]}] * 3,
-                   template=[{"template_sql": "…"}] * 3, sql=[{"sql": GOOD_SQL, "notes": ["사업자별 최저가"]}] * 3,
+                   sql=[{"sql": GOOD_SQL, "notes": ["사업자별 최저가"]}] * 3,
                    answer=[answer] * 3, **extra)
 
 

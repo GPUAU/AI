@@ -93,7 +93,7 @@ def test_both_empty_ignores_columns():
     assert compare("rows", res(["p"], []), res(["a", "b", "c"], []))[0]
 
 
-# ── 계측(요약 지표·회차 차이·MLflow) ─────────────────────────────────────
+# ── 계측(요약 지표·회차 차이·LangSmith) ─────────────────────────────────────
 
 from app import eval_langsmith  # noqa: E402
 from app.eval_diff import diff  # noqa: E402
