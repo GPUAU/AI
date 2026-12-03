@@ -28,6 +28,7 @@ from ..models import (
 )
 from ..service import BillService
 from ..validation import BILL_CORE_ITEMS
+from .approval import fix_todo
 from .market import margin_for_price, market_view, offer_prices
 from .sheetflow import SheetFlow
 from .models import (
@@ -46,6 +47,7 @@ from .models import (
 )
 
 MAX_REMAP = 2
+BACK = "__back__"  # Answer.choice: 이전 단계로 돌아가기
 ITEM_KO = {"ELECTRICITY": "전기료", "RACK_FACILITY": "랙·상면", "RENT": "임차료", "NETWORK_STORAGE": "네트워크·스토리지",
            "OPERATIONS": "운영·유지보수", "MEMORY": "메모리", "GPU": "GPU 임차", "ACQUISITION": "취득비", "OTHER": "기타"}
 
@@ -95,12 +97,20 @@ class CostAgent(SheetFlow):
         if q is None or q.id != ans.question_id:
             raise AgentError("지금 답할 질문이 아닙니다.")
         s.question = None
+        if ans.choice == BACK:  # 이전 단계로 돌아가 다시 고친다 (보고서 단계까지 가지 않고)
+            try:
+                self._answer_back(s, q)
+            except AgentError:
+                s.question = q
+                raise
+            return self._run(s)
         handler = getattr(self, f"_answer_{q.step.value.lower()}")
         try:
             handler(s, q, ans)
         except AgentError:
             s.question = q  # 잘못된 입력이면 같은 질문을 다시 보여 준다
             raise
+        s.answered.append(q.step.value)
         return self._run(s)
 
     def get(self, session_id: str) -> AgentSession:
@@ -339,6 +349,11 @@ class CostAgent(SheetFlow):
                           value=present[0] if present else None,
                           options=[Option(value=p, label=ITEM_KO.get(p, p)) for p in present]),
             ]
+        for f in fields:  # 이전 단계로 돌아와 다시 묻는 경우: 넣었던 답을 그대로 채워 둔다
+            role, _, g = f.name.partition(":")
+            rec = s.prev_missing_answers.get(g)
+            if rec and rec.get(role if role != "choice" else "choice") is not None:
+                f.value = rec["choice"] if role == "choice" else rec.get(role)
         self._board(s, Step.MISSING, Status.WAITING, f"빠진 큰 비용 {len(names)}개 확인 대기")
         self._log(s, Step.MISSING, "ask", f"청구서에 {', '.join(names)} 비용이 없습니다. 큰 비용이 빠지면 원가 전체를 믿을 수 없어 담당자에게 확인합니다.")
         return Question(id=self._qid(), step=Step.MISSING, title=f"청구서에 없는 큰 비용이 {len(names)}개 있어요",
@@ -686,6 +701,7 @@ class CostAgent(SheetFlow):
         self._board(s, Step.TERMS, Status.WAITING, "할인율 입력 대기")
         self._log(s, Step.TERMS, "ask", "장기계약 할인율은 입찰 상황마다 달라 담당자에게 받습니다.")
         defaults = {3: 8, 5: 12}  # 사업기획팀 기준 약정 할인 (3년 8%, 5년 12%)
+        defaults.update({int(y): round(d * 100, 4) for y, d in s.prev_discounts.items()})  # 돌아와서 다시 물으면 넣었던 값
         return Question(
             id=self._qid(), step=Step.TERMS, title="장기계약 할인율을 정해 주세요",
             text="단독 입찰이면 낮게, 경쟁 입찰이면 높게 잡는 경우가 많아요. 회색 값은 예시입니다.",
@@ -751,6 +767,7 @@ class CostAgent(SheetFlow):
         from .models import Approval
         r, a = s.simulation, s.assumptions
         cost, cand = float(r["hourlyCost"]), float(r["candidatePrice"])
+        s.fix_context = []  # 고치러 갔다가 돌아와 다시 검토한다
         self._board(s, Step.REVIEW, Status.RUNNING)
         self._log(s, Step.REVIEW, "tool", "원가를 항목별로 나누고, 손익분기·민감도(가정을 하나씩 바꿔 원가 서버 재계산)·국내 GPUaaS 참고치와의 원가 구성비를 봅니다.")
         rows, ok = breakdown(s.request or {}, r, a.get("fx_krw_per_usd"))
@@ -795,7 +812,7 @@ class CostAgent(SheetFlow):
             fixable = f.fix_step in self.FIX_ORDER
             step_title = STEP_TITLES.get(Step(f.fix_step), "") if fixable else ""
             meta = {"kind": f.kind, "level": f.level, "message": f.message, "suggestion": f.suggestion,
-                    "fix_step": step_title}
+                    "fix_step": step_title, "todo": fix_todo(f) if fixable else ""}
             if f.kind == "block":
                 opts = ([Option(value="apply", label="제안대로 고치기", description=f.suggestion["label"])] if f.suggestion else [])
                 if fixable:
@@ -897,6 +914,8 @@ class CostAgent(SheetFlow):
             self._apply_suggestion(s, f)
         if not fixes:
             return
+        s.fix_context = [{"code": f.code, "message": f.message, "step": f.fix_step,
+                          "step_title": STEP_TITLES.get(Step(f.fix_step), f.fix_step), "todo": fix_todo(f)} for f in fixes]
         steps = {f.fix_step for f in fixes}
         if "MISSING" in steps:
             for g in [g for g, rec in s.missing_answers.items()
@@ -908,9 +927,48 @@ class CostAgent(SheetFlow):
         if "MARKET" in steps:
             s.margin_adjusted = False
         if "TERMS" in steps:
+            s.prev_discounts = {t.years: t.discount_rate for t in s.terms}
             s.terms = []
         first = next(st for st in self.FIX_ORDER if st in steps)
         self._go(s, Step(first))
+
+    # 이전 단계로 돌아가기 -----------------------------------------------------
+    BACK_ORDER = [Step.MISSING, Step.ASSUMPTIONS, Step.MARKET, Step.TERMS, Step.REVIEW]
+
+    def back_target(self, s: AgentSession, step: Step) -> Step | None:
+        """이 질문에서 돌아갈 단계: 담당자가 이미 답한 단계 중 바로 앞의 것 (기준표·가정값·시장·할인율)."""
+        if step not in self.BACK_ORDER:
+            return None
+        before = self.BACK_ORDER[:self.BACK_ORDER.index(step)]
+        done = set(s.answered)
+        return next((st for st in reversed(before) if st.value in done), None)
+
+    def _answer_back(self, s: AgentSession, q: Question) -> None:
+        """이전 단계로 돌아간다. 그 단계와 뒤 단계의 확정만 풀고, 다시 물을 때는 넣었던 값을 채워 둔다."""
+        target = self.back_target(s, q.step)
+        if target is None:
+            raise AgentError("돌아갈 이전 단계가 없어요.")
+        i = self.BACK_ORDER.index(target)
+        if target == Step.MISSING:
+            s.prev_sheet_answers, s.prev_missing_answers = dict(s.sheet_answers), dict(s.missing_answers)
+            s.sheet_answers, s.missing_answers = {}, {}
+            if s.sheet is not None:
+                self._refresh_sheet(s)
+        if i <= self.BACK_ORDER.index(Step.ASSUMPTIONS) and s.assumptions:
+            s.assumptions["confirmed"] = False
+        if i <= self.BACK_ORDER.index(Step.MARKET):
+            s.margin_adjusted = False
+        if i <= self.BACK_ORDER.index(Step.TERMS) and s.terms:
+            s.prev_discounts = {t.years: t.discount_rate for t in s.terms}
+            s.terms = []
+        s.fix_context = []
+        s.answered = [x for x in s.answered if x not in {st.value for st in self.BACK_ORDER[i:]}]
+        for st in self.BACK_ORDER[i + 1:]:
+            b = next((x for x in s.board if x.key == st), None)
+            if b and b.status in (Status.WAITING, Status.RUNNING):
+                self._board(s, st, Status.PENDING, "")
+        self._log(s, q.step, "answer", f"담당자가 '{STEP_TITLES.get(target, target.value)}' 단계로 돌아가 다시 고칩니다.")
+        self._go(s, target)
 
     def _apply_suggestion(self, s: AgentSession, f) -> None:
         """승인 검토가 제안한 값을 바로 적용한다 (지금은 기간별 할인율)."""

@@ -205,3 +205,24 @@ def verdict(fs: list) -> tuple[str, list[str]]:
     else:
         level = "승인 권고"
     return level, [f.message for f in fs]
+
+
+# '돌아가서 고치기'로 갈 때 그 단계에서 무엇을 바꾸면 되는지 (화면 안내·검토 카드에 쓴다)
+_FIX_TODO = {
+    "PRICE_BELOW_COST": "원가보다 낮은 기간별 가격이 없도록 할인율을 낮추세요",
+    "THIN_BREAKEVEN": "손익분기 가동률이 가정 가동률보다 10%p 넘게 낮아지도록 할인율을 낮추거나, 가동률 가정이 맞는지 확인하세요",
+    "MARKET_OUT_KEPT": "제안가가 시장 범위 안에 들도록 목표 마진을 조정할지 정하세요",
+    "COST_ABOVE_MARKET": "원가를 끌어올린 가정(취득비·상각 연수·가동률)이 맞는지 확인하세요",
+    "MISSING_EXCLUDED": "빼고 계산한 비용에 실제 금액을 넣거나, 다른 요금에 포함됐는지 정하세요",
+    "MISSING_EXAMPLE": "예시값으로 둔 금액을 실제 계약 금액으로 바꾸세요",
+    "EXAMPLE_IN_TOP2": "결론을 크게 바꾸는 가정에 남은 예시값을 실제 값으로 바꾸세요",
+    "PLAN_MISMATCH": "사업기획팀 검산과 다른 가정값(취득비·가동률·마진·환율)을 확인하세요",
+    "BREAKDOWN_MISMATCH": "원가 항목과 가정값을 다시 확인하세요",
+}
+
+
+def fix_todo(f) -> str:
+    """발견 사항을 고치러 간 단계에서 할 일 한 문장. 구체적인 제안(할인율 등)이 있으면 덧붙인다."""
+    base = _FIX_TODO.get(f.code, "이 단계의 값을 다시 확인하세요")
+    sug = (f.suggestion or {}).get("label")
+    return f"{base} (제안: {sug})" if sug else base
