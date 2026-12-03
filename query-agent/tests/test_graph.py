@@ -262,10 +262,11 @@ async def test_confirmed_rate_with_estimate_regenerates(settings):
             "WHERE commitment_months = 12 AND discount_status IN ('ok', 'scenario') GROUP BY 1, 2")
     ok_only = ("SELECT provider_name, avg(discount_rate) FROM commitment_discount "
                "WHERE commitment_months = 12 AND discount_status = 'ok' GROUP BY 1")
-    llm = FakeLLM(router=[route(question="사업자별 1년 약정 확정 할인율 비교해줘")],
+    # 라우터가 다시 쓰며 "확정"을 지워도 사용자 원문으로 잡는다
+    llm = FakeLLM(router=[route(question="공개 가격표의 1년 약정 할인율을 사업자별로 비교")],
                   schema=[{"views": ["commitment_discount"]}],
                   sql=[{"sql": both, "notes": []}, {"sql": ok_only, "notes": []}], answer=["ok"])
-    (events,), _ = await run(settings, llm, "q")
+    (events,), _ = await run(settings, llm, "사업자별 1년 약정 확정 할인율 비교해줘")
     assert "추정(scenario)이 들어 있습니다" in last(events, "retry")["error"]
     assert last(events, "sql")["sql"] == ok_only
 

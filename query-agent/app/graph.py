@@ -293,7 +293,8 @@ def build_graph(checkpointer, llm: LLM, tools: MCPTools, catalog: Catalog, backg
         unselected = views_in(state["sql"]) - set(state["selected_views"])
         if unselected:  # 설명을 못 받은 뷰를 썼다 = 뷰 누락
             return failed(state, f"고르지 않은 뷰를 썼습니다: {', '.join(sorted(unselected))}", retry_schema=True)
-        if mixes_estimate(state.get("question") or "", state["sql"]):
+        # 사용자 원문도 본다: 라우터가 질문을 다시 쓰며 "확정"을 지운 사례(평가 q08)
+        if mixes_estimate(f"{state.get('input') or ''} {state.get('question') or ''}", state["sql"]):
             return failed(state, "질문은 확정 할인율을 묻는데 추정(scenario)이 들어 있습니다. discount_status = 'ok'만 쓰세요",
                           retry_schema=False)
         return {"last_error": None, "schema_retry": False}

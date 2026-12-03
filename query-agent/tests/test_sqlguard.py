@@ -152,7 +152,7 @@ def test_gold_sql_passes():
     items = [it for it in yaml.safe_load(EVAL.read_text(encoding="utf-8")) if it.get("gold_sql")]
     sqls = [(it["id"], s) for it in items for s in [it["gold_sql"], *it.get("gold_sql_alt", [])]]
     failed = {qid: validate_sql(s).message for qid, s in sqls if not validate_sql(s).ok}
-    assert len(items) == 32 and len(sqls) == 36 and not failed  # sql 31 + q33, 대체 정답 4
+    assert len(items) == 32 and len(sqls) == 37 and not failed  # sql 31 + q33, 대체 정답 5
 
 
 def test_views_in_template_with_placeholders():

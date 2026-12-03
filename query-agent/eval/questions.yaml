@@ -217,6 +217,13 @@
     FROM agent.commitment_discount
     WHERE commitment_months = 12 AND discount_status = 'ok'
     GROUP BY provider_name, payment_option ORDER BY provider_name, payment_option;
+  # 2026-12-03: 모델별까지 나눈 것도 맞다(q11과 같음)
+  gold_sql_alt:
+    - |
+      SELECT model_name, provider_name, payment_option, round(avg(discount_rate), 4) AS avg_discount
+      FROM agent.commitment_discount
+      WHERE commitment_months = 12 AND discount_status = 'ok'
+      GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
   compare: subset
   answer_must:
     - 확정 할인율이 있는 사업자가 적으면 그 사실
