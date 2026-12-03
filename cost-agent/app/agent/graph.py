@@ -26,7 +26,7 @@ from langgraph.types import Command, interrupt
 from ..models import ExtractedDocument, ItemType
 from ..validation import BILL_CORE_ITEMS
 from .models import STEP_TITLES, AgentSession, Answer, BoardStep, Goal, Question, Status, Step
-from .orchestrator import MAX_REMAP, AgentError, CostAgent
+from .orchestrator import BACK, MAX_REMAP, AgentError, CostAgent
 
 MAX_DECISIONS = 40  # 세션 하나에서 판단자가 고를 수 있는 최대 횟수
 MAX_FAILS = 2  # 연속으로 '실행 불가'가 나오면 기본 순서로 넘긴다
@@ -173,8 +173,16 @@ class GraphCostAgent(CostAgent):
         q = s.question
         if q is None or q.id != ans.question_id:
             raise AgentError("지금 답할 질문이 아닙니다.")
+        if ans.choice == BACK and self.back_target(s, q.step) is None:
+            raise AgentError("돌아갈 이전 단계가 없어요.")
         s.question = None
+        if ans.choice == BACK:  # 이전 단계로: 그 단계의 확정만 풀면 판단자가 상태를 보고 다시 묻는다
+            target = self.back_target(s, q.step)
+            self._answer_back(s, q)
+            obs = f"담당자가 '{target.value}' 단계로 돌아가 다시 고치기로 함"
+            return self._invoke(session_id, Command(resume={"session": s.model_dump(mode="json"), "observation": obs}))
         getattr(self, f"_answer_{q.step.value.lower()}")(s, q, ans)  # 잘못된 입력이면 AgentError → 상태는 그대로
+        s.answered.append(q.step.value)
         if s.step != Step.DONE:
             s.step = q.step
         resume = {"session": s.model_dump(mode="json"), "observation": self._answer_text(q, ans)}
