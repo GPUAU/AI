@@ -33,14 +33,35 @@ def run(tmp_path, d, gpus, terms=None, backend=None, **assume):
 
 
 @pytest.mark.parametrize("name", list(BUILDERS))
-def test_default_discounts_put_5y_below_cost(tmp_path, detailed_doc, name):
-    # 기본 할인율 5년 25% > 목표 마진 20% → 5년가가 원가보다 낮다 (재검토), 3년가 손익분기 여유 부족
-    s = run(tmp_path, detailed_doc(name), GPUS[name[:7]])
+def test_steep_discounts_put_5y_below_cost(tmp_path, detailed_doc, name):
+    # 할인율 5년 25% > 목표 마진 20% → 5년가가 원가보다 낮다 (재검토), 3년가 손익분기 여유 부족
+    s = run(tmp_path, detailed_doc(name), GPUS[name[:7]], terms=(15, 25))
     assert s.step == Step.DONE and s.report_ready and s.checks_failed == []
     assert s.approval.verdict == "재검토"
     assert [f.code for f in s.approval.findings] == ["PRICE_BELOW_COST", "THIN_BREAKEVEN"]
     mix = {b["group"]: b["share"] for b in s.approval.benchmark}
     assert all(0.5 <= b["ratio"] <= 2 for b in s.approval.benchmark), mix  # 업계 구성비와 비슷 (ODD_MIX 없음)
+
+
+def test_default_discounts_are_8_and_12_percent(tmp_path, detailed_doc):
+    # 기본 약정 할인 3년 8%·5년 12% (사업기획팀 기준). 목표 마진 20%면 기간별 가격이 원가 아래로 내려가지 않는다
+    seen = {}
+    agent = CostAgent(BillService(RulesMapper(), TemplateStore(tmp_path)), real_backend()[0])
+    s = agent.start(detailed_doc("bill_r1_kr_metered_krw.xlsx"), Goal(model_id="29", gpu_count=504))
+    for _ in range(14):
+        if s.question is None:
+            break
+        q = s.question
+        if q.step == Step.TERMS:
+            seen = {f.name: f.value for f in q.fields}
+        if q.step == Step.ASSUMPTIONS:
+            vals = {k: v for k, v in assumptions(gpu_count=504).items() if k != "acquisition_amount"}
+            s = agent.answer(s.id, Answer(question_id=q.id, values=vals))
+        else:
+            s = agent.answer(s.id, suggested(q))
+    assert seen == {"discount_3": 8, "discount_5": 12}
+    assert [(t.years, t.discount_rate) for t in s.terms] == [(3, 0.08), (5, 0.12)]
+    assert "PRICE_BELOW_COST" not in [f.code for f in s.approval.findings]
 
 
 def test_small_discounts_is_approval(tmp_path, detailed_doc):

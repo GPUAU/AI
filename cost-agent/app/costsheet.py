@@ -99,8 +99,14 @@ def add_component(sheet: CostSheet, key: str, name: str, value: float, sources: 
     c.unit, c.currency, c.status = "원", c.currency or "KRW", "filled"
 
 
+# BE가 필수로 보지 않는 항목 (CostSimulationService.REVIEW_ITEMS 밖). 비었거나 제외면 보내지 않는다.
+# 보내면 BE가 NOT_INCLUDED 항목을 missingItems로 돌려줘 '미반영' 경고가 뜬다.
+OPTIONAL_BE_ITEMS = frozenset({ItemType.GPU, ItemType.MEMORY, ItemType.OTHER})
+
+
 def to_cost_items(sheet: CostSheet) -> list[CostItemDraft]:
-    """원가 칸 → BE 원가 항목. 충돌이 남은 칸이 있으면 보낼 수 없다."""
+    """원가 칸 → BE 원가 항목. 충돌이 남은 칸이 있으면 보낼 수 없다.
+    GPU 임차·메모리·기타는 값이 있을 때만 보낸다 (선택 항목)."""
     out = []
     for key in COST_KEYS:
         c, spec = sheet.cells[key], SPEC[key]
@@ -114,6 +120,8 @@ def to_cost_items(sheet: CostSheet) -> list[CostItemDraft]:
         elif c.status == "included":
             out.append(CostItemDraft(item_type=spec.be_item, status=ItemStatus.INCLUDED_IN_OTHER,
                                      included_in=_INCLUDED_IN.get(key, ItemType.OPERATIONS), source_refs=refs))
+        elif spec.be_item in OPTIONAL_BE_ITEMS:  # 선택 항목이 비었거나 제외: 보내지 않는다
+            continue
         else:  # excluded · empty
             out.append(CostItemDraft(item_type=spec.be_item, status=ItemStatus.NOT_INCLUDED, source_refs=refs))
     return out
