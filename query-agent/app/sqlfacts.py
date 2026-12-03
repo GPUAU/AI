@@ -14,7 +14,7 @@ from pglast.parser import ParseError
 
 from .sqlguard import PRICE_COLUMN, column_name, group_items, nodes
 
-FILTER_COLUMNS = ("contract_type", "model_name", "provider_name", "country_code", "region_code",
+FILTER_COLUMNS = ("contract_type", "model_name", "provider_name", "country_code", "region_code", "discount_status",
                   "commitment_months", "payment_option", "price_certainty", "listing_status", "result_status")
 FLAG_COLUMNS = ("is_fresh", "is_firm", "is_computed")
 LABELS = {"contract_type": "계약 유형", "model_name": "모델", "provider_name": "사업자", "country_code": "국가",

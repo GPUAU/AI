@@ -10,8 +10,8 @@ query-agent가 SQL을 만들 때 읽는 설명서. 뷰 정의는 `agent_views.sq
 | `agent.offer_latest` | 오퍼(상품 × 계약 조건) 하나의 최신 가격 | 지금 가격, 최저가 사업자, 가격 분포, 사업자·국가 비교, 상품 사양(vCPU·RAM·VRAM 등), 가격 출처 | provider_name, model_name, country_code, contract_type, effective_usd_gpu_hour, effective_krw_gpu_hour | offer_id, product_id |
 | `agent.price_history` | 가격 관측 1건 | 지난주·지난달 대비 변동, 추이 | provider_name, model_name, country_code, contract_type, collected_date_kst, effective_usd_gpu_hour | offer_id, product_id |
 | `agent.offer_disappeared` | 최신 가격표에서 빠진 오퍼 | 가격표에서 빠진 상품 | provider_name, model_name, country_code, contract_type, last_seen_date | offer_id |
-| `agent.commitment_discount` | 약정 오퍼 하나와 같은 상품의 온디맨드 비교 | 약정 할인율, 온디맨드 → 장기계약 환산 | provider_name, model_name, country_code, commitment_months, payment_option, discount_rate, discount_status | product_id, commitment_offer_id |
-| `agent.disclosure_status` | 사업자 × 모델 × 계약의 공개 상태 | 가격 공개 여부(견적 문의·비공개·가격표에 없음), 추적하는 사업자·모델 목록, VR200·GB300 랙 상태. 가격·가격 출처는 없다 | provider_name, model_name, contract_type, status, last_checked_at, status_reason, source_url | provider_name, model_name, contract_type |
+| `agent.commitment_discount` | 약정 오퍼 하나와 같은 상품의 온디맨드 비교 | 약정 할인율, 온디맨드 → 장기계약 환산. 할인율·약정가가 "공개됐는지"·"왜 없는지"는 `disclosure_status` | provider_name, model_name, country_code, commitment_months, payment_option, discount_rate, discount_status | product_id, commitment_offer_id |
+| `agent.disclosure_status` | 사업자 × 모델 × 계약의 공개 상태 | 가격·약정가·할인율의 공개 여부("비공개야?", "왜 없어?", 견적 문의·가격표에 없음), 추적하는 사업자·모델 목록, VR200·GB300 랙 상태. 가격·가격 출처는 없다 | provider_name, model_name, contract_type, status, last_checked_at, status_reason, source_url | provider_name, model_name, contract_type |
 
 - 가격 뷰 4개는 사업자·모델·국가 컬럼이 있어 대부분 혼자 답할 수 있다. `commitment_discount`는 약정만 담아 `contract_type` 컬럼이 없다(약정 조건은 `commitment_months`·`payment_option`). 이어 붙이는 건 한 질문에 두 종류(예: 지금 가격과 변동)가 필요할 때만.
 

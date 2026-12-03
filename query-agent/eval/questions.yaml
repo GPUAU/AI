@@ -93,10 +93,12 @@
   question: 지난 일주일 B200 가격이 몇 번, 평균 몇 % 바뀌었어?
   route: sql
   route_alt: [tool]
+  # 2026-12-03: 약정은 개월·선납 방식까지 나눈다(설명서 규칙). 변동 0번인 그룹을 행으로 내거나 기간을 오늘-6부터 세는
+  # SQL도 맞다고 본다(gold_sql_alt). 지난 평가 16회의 챗봇 SQL이 대체 정답과 모두 맞았다
   gold_sql: |
     WITH daily AS (
       SELECT DISTINCT ON (offer_id, collected_date_kst)
-             offer_id, contract_type, collected_date_kst, effective_usd_gpu_hour
+             offer_id, contract_type, commitment_months, payment_option, collected_date_kst, effective_usd_gpu_hour
       FROM agent.price_history
       WHERE model_name = 'B200' AND price_certainty = 'firm' AND result_status = 'success'
         AND effective_usd_gpu_hour IS NOT NULL
@@ -105,12 +107,49 @@
       SELECT *, lag(effective_usd_gpu_hour) OVER (PARTITION BY offer_id ORDER BY collected_date_kst) AS prev_usd
       FROM daily
     )
-    SELECT contract_type, count(*) AS changes,
+    SELECT contract_type, commitment_months, payment_option, count(*) AS changes,
            round(avg((effective_usd_gpu_hour / prev_usd - 1) * 100), 2) AS avg_change_pct
     FROM d
     WHERE prev_usd IS NOT NULL AND prev_usd <> effective_usd_gpu_hour
       AND collected_date_kst >= (now() AT TIME ZONE 'Asia/Seoul')::date - 7
-    GROUP BY contract_type ORDER BY contract_type;
+    GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
+  gold_sql_alt:
+    - |
+      WITH daily AS (
+        SELECT DISTINCT ON (offer_id, collected_date_kst)
+               offer_id, contract_type, commitment_months, payment_option, collected_date_kst, effective_usd_gpu_hour AS usd
+        FROM agent.price_history
+        WHERE model_name = 'B200' AND price_certainty = 'firm' AND result_status = 'success'
+          AND effective_usd_gpu_hour IS NOT NULL
+        ORDER BY offer_id, collected_date_kst, collected_at DESC
+      ), d AS (
+        SELECT *, lag(usd) OVER (PARTITION BY offer_id ORDER BY collected_date_kst) AS prev_usd FROM daily
+      )
+      SELECT contract_type, commitment_months, payment_option,
+             count(*) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd) AS changes,
+             round(avg((usd / prev_usd - 1) * 100) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd), 2)
+               AS avg_change_pct
+      FROM d
+      WHERE collected_date_kst >= (now() AT TIME ZONE 'Asia/Seoul')::date - 7
+      GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
+    - |
+      WITH daily AS (
+        SELECT DISTINCT ON (offer_id, collected_date_kst)
+               offer_id, contract_type, commitment_months, payment_option, collected_date_kst, effective_usd_gpu_hour AS usd
+        FROM agent.price_history
+        WHERE model_name = 'B200' AND price_certainty = 'firm' AND result_status = 'success'
+          AND effective_usd_gpu_hour IS NOT NULL
+        ORDER BY offer_id, collected_date_kst, collected_at DESC
+      ), d AS (
+        SELECT *, lag(usd) OVER (PARTITION BY offer_id ORDER BY collected_date_kst) AS prev_usd FROM daily
+      )
+      SELECT contract_type, commitment_months, payment_option,
+             count(*) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd) AS changes,
+             round(avg((usd / prev_usd - 1) * 100) FILTER (WHERE prev_usd IS NOT NULL AND usd <> prev_usd), 2)
+               AS avg_change_pct
+      FROM d
+      WHERE collected_date_kst >= (now() AT TIME ZONE 'Asia/Seoul')::date - 6
+      GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
   compare: subset
   answer_must:
     - 스팟과 온디맨드를 나눠서 말함
@@ -178,6 +217,13 @@
     FROM agent.commitment_discount
     WHERE commitment_months = 12 AND discount_status = 'ok'
     GROUP BY provider_name, payment_option ORDER BY provider_name, payment_option;
+  # 2026-12-03: 모델별까지 나눈 것도 맞다(q11과 같음)
+  gold_sql_alt:
+    - |
+      SELECT model_name, provider_name, payment_option, round(avg(discount_rate), 4) AS avg_discount
+      FROM agent.commitment_discount
+      WHERE commitment_months = 12 AND discount_status = 'ok'
+      GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
   compare: subset
   answer_must:
     - 확정 할인율이 있는 사업자가 적으면 그 사실
@@ -210,6 +256,21 @@
     FROM agent.commitment_discount
     WHERE model_name = 'H100' AND commitment_months = 12 AND discount_status IN ('ok', 'scenario')
     GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
+  # 2026-12-03: 선납 방식별로 사업자마다 가장 싼 약정을 대표로 뽑은 통계도 맞다(사업자별 최저가 원칙). 지난 16회와 일치
+  gold_sql_alt:
+    - |
+      WITH rep AS (
+        SELECT DISTINCT ON (provider_name, payment_option, discount_status)
+               provider_name, payment_option, discount_status,
+               (on_demand_usd_gpu_hour - commitment_usd_gpu_hour) * 730 AS saving
+        FROM agent.commitment_discount
+        WHERE model_name = 'H100' AND commitment_months = 12 AND discount_status IN ('ok', 'scenario')
+        ORDER BY provider_name, payment_option, discount_status, commitment_usd_gpu_hour,
+                 on_demand_usd_gpu_hour, commitment_offer_id
+      )
+      SELECT payment_option, discount_status, count(*) AS providers,
+             round(min(saving)::numeric, 2) AS min_saving, round(max(saving)::numeric, 2) AS max_saving
+      FROM rep GROUP BY 1, 2 ORDER BY 1, 2;
   compare: subset
   answer_must:
     - 월 730시간 기준이라는 점
@@ -224,6 +285,13 @@
     FROM agent.commitment_discount
     WHERE provider_name IN ('AWS', 'Verda') AND commitment_months = 12 AND discount_status IN ('ok', 'scenario')
     GROUP BY provider_name, discount_status, payment_option ORDER BY 1, 2, 3;
+  # 2026-12-03: 모델별까지 나눈 것도 맞다. 지난 6회와 일치
+  gold_sql_alt:
+    - |
+      SELECT model_name, provider_name, discount_status, payment_option, round(avg(discount_rate), 4) AS avg_discount
+      FROM agent.commitment_discount
+      WHERE provider_name IN ('AWS', 'Verda') AND commitment_months = 12 AND discount_status IN ('ok', 'scenario')
+      GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4;
   compare: subset
   answer_must:
     - AWS는 확정, Verda는 추정이라 나눠서 보여 줌

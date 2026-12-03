@@ -245,6 +245,32 @@ async def test_review_failure_or_off_passes(settings):
     assert "review" not in [t for t, _ in off.calls]
 
 
+def test_mixes_estimate_only_when_confirmed_rate_is_asked():
+    from app.graph import mixes_estimate
+    both = "SELECT avg(discount_rate) FROM commitment_discount WHERE discount_status IN ('ok', 'scenario')"
+    ok_only = "SELECT avg(discount_rate) FROM commitment_discount WHERE discount_status = 'ok'"
+    assert mixes_estimate("사업자별 1년 약정 확정 할인율 비교해줘", both)
+    assert mixes_estimate("확정 할인율", "SELECT avg(discount_rate) FROM commitment_discount")  # 거르지 않음
+    assert not mixes_estimate("사업자별 1년 약정 확정 할인율 비교해줘", ok_only)
+    assert not mixes_estimate("Verda 약정 할인율은?", both)  # 확정을 묻지 않음
+    assert not mixes_estimate("확정이랑 추정 할인율 둘 다", both)
+    assert not mixes_estimate("확정가 최저가", "SELECT min(effective_usd_gpu_hour) FROM offer_latest")
+
+
+async def test_confirmed_rate_with_estimate_regenerates(settings):
+    both = ("SELECT provider_name, discount_status, avg(discount_rate) FROM commitment_discount "
+            "WHERE commitment_months = 12 AND discount_status IN ('ok', 'scenario') GROUP BY 1, 2")
+    ok_only = ("SELECT provider_name, avg(discount_rate) FROM commitment_discount "
+               "WHERE commitment_months = 12 AND discount_status = 'ok' GROUP BY 1")
+    # 라우터가 다시 쓰며 "확정"을 지워도 사용자 원문으로 잡는다
+    llm = FakeLLM(router=[route(question="공개 가격표의 1년 약정 할인율을 사업자별로 비교")],
+                  schema=[{"views": ["commitment_discount"]}],
+                  sql=[{"sql": both, "notes": []}, {"sql": ok_only, "notes": []}], answer=["ok"])
+    (events,), _ = await run(settings, llm, "사업자별 1년 약정 확정 할인율 비교해줘")
+    assert "추정(scenario)이 들어 있습니다" in last(events, "retry")["error"]
+    assert last(events, "sql")["sql"] == ok_only
+
+
 def test_disclosure_sql():
     assert disclosure_sql({"country_code": {"US"}}) is None  # 모델·사업자 없이는 찾지 않는다
     q = disclosure_sql({"model_name": {"VR200"}, "provider_name": {"O'Brien"}, "contract_type": {"on_demand"}})

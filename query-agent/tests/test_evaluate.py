@@ -241,3 +241,13 @@ def test_answered_result_skips_result_discarded_by_review():
     assert answered_result([first, retry]) is None  # 다시 만든 SQL이 실행되지 못함
     assert answered_result([first, {"type": "review", "verdict": "ok"}]) is first
 
+
+def test_match_gold_accepts_any_alternative():
+    from app.evaluate import match_gold
+    main = ("SELECT provider_name, usd", res(["provider_name", "usd"], [["AWS", 1.0], ["Verda", 2.0]]))
+    alt = ("SELECT payment_option, n", res(["payment_option", "n"], [["no_upfront", 2]]))
+    ok, _, matched = match_gold("subset", [main, alt], res(["p", "cnt"], [["no_upfront", 2]]))
+    assert ok and matched == alt
+    ok, detail, matched = match_gold("subset", [main, alt], res(["x"], [[9]]))
+    assert not ok and matched == main and "행 수" in detail  # 사유는 원래 정답 SQL 기준
+
