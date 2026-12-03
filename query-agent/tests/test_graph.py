@@ -226,6 +226,20 @@ async def test_review_retry_that_fails_falls_back_to_first_result(settings):
     assert any(c.startswith("주의: 질문과 다르게") for c in last(events, "answer")["conditions"])
 
 
+async def test_review_retry_keeps_no_result_in_checkpoint_history(settings):
+    """검토 미달로 다시 만든 턴도 조회 결과를 대화 상태에 남기지 않는다. 첫 결과(review_fallback)는 give_up만 쓰고 비우므로
+    다시 만든 SQL이 성공하면 finish가 비워야 한다(안 비우면 그 턴 체크포인트 이력에 대화 만료까지 남는다)."""
+    llm = FakeLLM(router=[route()], schema=[{"views": ["offer_latest"]}],
+                  sql=[{"sql": ANY_ROWS, "notes": []}, {"sql": GOOD_SQL, "notes": []}],
+                  review=[MISMATCH, {"verdict": "ok", "reason": "", "wrong_view": False}], answer=["ok"])
+    async with connect(build_server(settings)) as tools:
+        graph = build_graph(InMemorySaver(), llm, tools, await Catalog.load(tools))
+        events = [e async for e in ask(graph, "t1", "q")]
+        history = [s async for s in graph.aget_state_history({"configurable": {"thread_id": "t1"}})]
+    assert [e["verdict"] for e in events if e["type"] == "review"] == ["mismatch", "ok"]  # 재시도 경로를 탔다
+    assert history and all(s.values.get("result") is None and not s.values.get("review_fallback") for s in history)
+
+
 async def test_review_failure_or_off_passes(settings):
     class Broken(FakeLLM):
         async def json(self, task, system, user, schema):
