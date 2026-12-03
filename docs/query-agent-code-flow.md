@@ -2,6 +2,7 @@
 
 2026-12-01 코드(main 2e6c0b9)를 읽고 정리했고, 2026-12-02 배포(b7e2675)까지 고쳐 반영했다. agy와 교차 검토함.
 설계 결정과 근거는 [query-agent-architecture.md](query-agent-architecture.md)에 있다. 여기는 코드가 실제로 어떻게 도는지만 적는다.
+LangGraph로 만든 고정 워크플로우다(에이전트 아님, 아키텍처 문서 "형태").
 
 ## 구성
 
