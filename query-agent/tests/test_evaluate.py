@@ -1,3 +1,5 @@
+import pytest
+
 from app.evaluate import compare
 
 
@@ -90,3 +92,97 @@ def test_blank_rows_dropped_only_for_single_aggregate_row():
 
 def test_both_empty_ignores_columns():
     assert compare("rows", res(["p"], []), res(["a", "b", "c"], []))[0]
+
+
+# ── 계측(요약 지표·회차 차이·MLflow) ─────────────────────────────────────
+
+from app import eval_tracking  # noqa: E402
+from app.eval_diff import diff  # noqa: E402
+from app.evaluate import summarize  # noqa: E402
+
+RESULTS = [
+    {"id": "a", "status": "통과", "route": "sql", "route_ok": True, "sql_ok": True, "sql_weak": True, "answer_ok": True,
+     "view_source": "llm", "views_first": ["offer_latest", "price_history"], "gold_views": ["offer_latest"],
+     "view_recall_first": True, "view_recall_final": True, "view_extra": 1, "sources_ok": True, "retries": 0,
+     "seconds": 10.0, "first_token": 8.0, "usage": {"router": {"tokens": 100}, "judge": {"tokens": 50}},
+     "template_hits": [], "warnings": []},
+    {"id": "b", "status": "실패", "route": "sql", "route_ok": True, "sql_ok": False, "answer_ok": True,
+     "view_source": "template", "views_first": ["offer_latest"], "gold_views": ["commitment_discount"],
+     "view_recall_first": False, "view_recall_final": False, "view_extra": 1, "sources_ok": False, "retries": 2,
+     "seconds": 30.0, "first_token": 20.0, "usage": {"router": {"tokens": 200}, "sql": {"tokens": 300}},
+     "template_hits": [7], "warnings": ["주의: 추정가가 포함될 수 있음"]},
+    {"id": "c", "status": "보류", "route": "clarify", "route_ok": True, "retries": 0, "seconds": 2.0, "usage": {}},
+]
+
+
+def test_summarize_splits_view_recall_by_source_and_counts_weak_and_template_misses():
+    s = summarize(RESULTS)
+    assert (s["count_pass"], s["count_fail"], s["count_pending"]) == (1, 1, 1)
+    assert s["view_recall_first"] == 1.0 and s["view_recall_template"] == 0.0  # LLM 선택과 템플릿 경로를 나눈다
+    assert s["view_extra_avg"] == 1.0 and s["sql_weak"] == 1 and s["template_wrong_hits"] == 1
+    assert s["sources_ok"] == 0.5 and s["warning_items"] == 1 and s["retries"] == 2
+    assert s["latency_avg"] == 20.0 and s["first_token_avg"] == 14.0
+    assert s["tokens_total"] == 600 and s["tokens_judge"] == 50  # 합계는 심사 제외
+
+
+def test_summarize_drops_missing_metrics():
+    s = summarize([RESULTS[2]])
+    assert "sql_acc" not in s and "view_recall_first" not in s and "latency_avg" not in s
+
+
+def test_diff_reports_changed_items_only():
+    before = {r["id"]: r for r in RESULTS}
+    after = {**before, "b": {**before["b"], "status": "통과", "sql_ok": True}}
+    del after["c"]
+    rows = diff(before, after)
+    assert ("b", "status", "실패", "통과") in rows and ("b", "sql_ok", "False", "True") in rows
+    assert ("c", "문항", "있음", "없음") in rows and not [r for r in rows if r[0] == "a"]
+
+
+def test_tracking_off_without_uri(monkeypatch):
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    assert not eval_tracking.enabled() and eval_tracking.log_run({"run_id": "x"}, {}, [], []) is None
+
+
+def test_tracking_table_flattens_lists():
+    t = eval_tracking.table(RESULTS, "r1")
+    assert t["views_first"][0] == "offer_latest, price_history" and t["eval_run"] == ["r1"] * 3
+    assert len({len(v) for v in t.values()}) == 1  # 열 길이가 같다
+
+
+def test_tracking_logs_params_metrics_and_artifacts(tmp_path, monkeypatch):
+    mlflow = pytest.importorskip("mlflow")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path}/mlflow.db")
+    monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "test-eval")
+    monkeypatch.setenv("MLFLOW_ARTIFACT_LOCATION", str(tmp_path / "artifacts"))
+    report = tmp_path / "r1.md"
+    report.write_text("# 평가", encoding="utf-8")
+    meta = {"run_id": "r1", "label": "P2 전", "model": "m", "git_sha": "abc", "fresh_offers": 669}
+    run_id = eval_tracking.log_run(meta, summarize(RESULTS), RESULTS, [report])
+    assert run_id
+    run = mlflow.get_run(run_id)
+    assert run.info.run_name == "P2 전" and run.data.params["git_sha"] == "abc" and run.data.params["only"] == ""
+    assert run.data.metrics["count_pass"] == 1.0 and run.data.tags["eval_run"] == "r1"
+    files = {f.path for f in mlflow.MlflowClient().list_artifacts(run_id)}
+    assert {"questions.json", "r1.md"} <= files and (tmp_path / "artifacts").is_dir()  # 저장소 밖에 쓰지 않는다
+
+
+def test_empty_gold_only_for_no_rows_or_blank_aggregate():
+    from app.evaluate import empty_gold
+    assert empty_gold({"columns": ["n"], "rows": []}, "SELECT x FROM offer_latest")
+    assert empty_gold({"columns": ["lo", "hi"], "rows": [[None, None]]}, "SELECT min(a), max(a) FROM offer_latest")
+    # 실제 행의 NULL(Oracle은 국가 없음)은 0건이 아니다
+    assert not empty_gold({"columns": ["region", "country"], "rows": [[None, None]]},
+                          "SELECT DISTINCT region_code, country_code FROM offer_latest")
+
+
+def test_sources_expected_only_for_listed_current_offers():
+    from app.evaluate import expects_sources
+    rows = {"columns": ["provider_name"], "rows": [["AWS"]]}
+    listed = "SELECT provider_name FROM offer_latest WHERE listing_status = 'listed' AND is_fresh"
+    assert expects_sources(listed, rows)
+    assert not expects_sources("SELECT provider_name FROM offer_latest WHERE listing_status = 'disappeared'", rows)
+    assert not expects_sources("SELECT provider_name FROM price_history", rows)
+    assert expects_sources("SELECT provider_name FROM commitment_discount", rows)
+    assert not expects_sources(listed, {"columns": ["n"], "rows": [[0]]})  # 데이터 없음
+

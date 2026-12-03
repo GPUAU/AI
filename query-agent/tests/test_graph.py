@@ -98,6 +98,8 @@ async def test_happy_path(settings):
     conditions = last(events, "answer")["conditions"]
     assert "계약 유형: on_demand" in conditions and "확정가만" in conditions
     assert not any(c.startswith("주의") for c in conditions) and "SQL 조건(코드 확인)" in llm.calls[3][1]
+    # 뷰 선택은 평가용 이벤트로 나간다(LLM이 골랐음)
+    assert [e for e in events if e["type"] == "views"] == [{"type": "views", "views": ["offer_latest"], "source": "llm"}]
 
 
 async def test_result_not_kept_in_checkpoint_history(settings):

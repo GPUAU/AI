@@ -16,6 +16,22 @@ uv run pytest -q
 
 셸에 `OPENAI_API_KEY`가 이미 있으면 `.env`보다 우선한다(배포 Secret 우선). 로컬에서 `.env` 키를 쓰려면 `env -u OPENAI_API_KEY`를 붙인다.
 
+### 평가 기록(MLflow)
+
+평가 실행 1번이 MLflow run 1건이다. 설정(모델·git·프롬프트·덤프), 지표(경로·SQL·답변·뷰 선택·출처·지연·노드별 토큰), 문항별 표를 남긴다. `MLFLOW_TRACKING_URI`가 없으면 기록하지 않는다(운영 이미지에는 mlflow가 없다).
+
+```bash
+uv sync --extra dev --extra eval
+MLFLOW_TRACKING_URI=sqlite:///eval/mlflow.db uv run python -m app.evaluate --label "P2 전"
+uv run mlflow ui --backend-store-uri sqlite:///eval/mlflow.db --port 5055
+uv run python -m app.eval_diff 20261203-101500 20261203-113000
+```
+
+화면은 http://127.0.0.1:5055. `eval_diff`는 두 실행(eval/results의 id)에서 문항별로 바뀐 것을 보여 준다.
+
+- 지금 가격 대상이 0개인 DB(48시간 지난 덤프)면 평가가 시작하지 않는다. 비교할 두 실행은 같은 덤프로 만료 전에 돌린다.
+- 지표 뜻은 [평가 문서](../docs/query-agent-evaluation.md) "계측".
+
 ### 로컬 테스트 DB
 
 테스트·평가는 로컬 DB(`QUERY_DATABASE_URL`)를 그대로 읽는다. 지금 가격 조건(`is_fresh`, 48시간 안에 확인)이 있어 덤프가 이틀 넘게 지나면 지금 가격을 쓰는 테스트 3개가 0건으로 실패한다. 그때는 RDS 덤프를 새로 받아 새 DB에 복원한다(RDS는 읽기만).

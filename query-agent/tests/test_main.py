@@ -11,7 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.config import Settings
 from app.graph import build_graph
-from app.main import create_app
+from app.main import create_app, to_client
 from app.mcp_server import build_server
 from app.sensitive import BLOCKED_ANSWER
 from app.sessions import Threads
@@ -194,3 +194,8 @@ async def test_disconnect_releases_thread_after_graph_stops():
     assert "step" in await gen.__anext__()
     await gen.aclose()  # 사용자가 떠남
     assert finished.is_set() and not thread.lock.locked() and thread.active == 0
+
+
+def test_eval_only_events_do_not_reach_the_screen():
+    """뷰 선택(views)은 평가용이라 SSE로 내보내지 않는다."""
+    assert to_client({"type": "views", "views": ["offer_latest"], "source": "llm"}) == []

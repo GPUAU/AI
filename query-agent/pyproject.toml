@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyyaml>=6", "httpx>=0.27"]
+eval = ["mlflow>=3.18,<4"]  # 평가 기록(MLFLOW_TRACKING_URI가 있을 때만). 운영 이미지에는 안 들어간다
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -34,6 +34,9 @@ async def ask(graph, thread_id: str, text: str, metadata: dict | None = None) ->
                 path = "template" if data.get("template") else "generated"
             if node == "schema" and "template" in data and data["template"] is None:  # 맞았던 템플릿을 뷰 누락으로 버림
                 path = "generated"
+            if node == "schema" and data.get("selected_views"):  # 평가용(뷰 선택 재현율). 화면에는 안 나간다
+                yield {"type": "views", "views": data["selected_views"],
+                       "source": "template" if path == "template" else "llm"}
             if node == "template_search" and data.get("template"):
                 t = data["template"]
                 yield {"type": "template", "id": t.get("id"), "similarity": t.get("similarity")}
