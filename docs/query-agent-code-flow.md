@@ -1,7 +1,9 @@
 # query-agent 코드 구조와 흐름
 
-2026-12-01 코드(main 2e6c0b9)를 읽고 정리했고, 2026-12-02 배포(b7e2675)까지 고쳐 반영했다. agy와 교차 검토함.
+2026-12-01 코드(main 2e6c0b9)를 읽고 정리했고, 2026-12-02 배포(공개 상태 뷰, 24dd0fc)까지 고쳐 반영했다. agy와 교차 검토함.
+브랜치에만 있는 P2 결과 검토(`review` 노드)는 평가 뒤 반영한다.
 설계 결정과 근거는 [query-agent-architecture.md](query-agent-architecture.md)에 있다. 여기는 코드가 실제로 어떻게 도는지만 적는다.
+LangGraph로 만든 고정 워크플로우다(에이전트 아님, 아키텍처 문서 "형태").
 
 ## 구성
 
@@ -45,7 +47,7 @@ RDS  agent.* 공개 뷰 5개 / agent_internal.offer_listing / query_agent.sql_te
 | `template_admin.py` | init, views, list, show, approve/reject, reembed, approve-from-eval |
 | `cli.py`, `evaluate.py` | 로컬 대화, 평가 실행 |
 
-데이터는 수집 DB `public` 테이블 17개(사업자 7·모델 7·상품 304·오퍼 1,610·관측 약 6.5만, 2023-07~, 12-01 덤프 기준)이고, LLM에는 `agent` 스키마의 뷰 5개만 연다(공개 뷰): `offer_latest`(지금 가격), `price_history`(이력), `offer_disappeared`(가격표에서 빠짐), `commitment_discount`(약정 할인율), `disclosure_status`(공개 상태: 견적 문의·비공개·추적 여부, 12-02 추가).
+데이터는 수집 DB `public` 테이블 17개(사업자 7·모델 7·상품 304·오퍼 1,610·관측 약 6.8만, 2023-07~, 12-03 덤프 기준)이고, LLM에는 `agent` 스키마의 뷰 5개만 연다(공개 뷰): `offer_latest`(지금 가격), `price_history`(이력), `offer_disappeared`(가격표에서 빠짐), `commitment_discount`(약정 할인율), `disclosure_status`(공개 상태: 견적 문의·비공개·추적 여부, 12-02 추가).
 
 정해 둔 원칙
 - 도구는 LLM이 고르지 않는다. 엣지가 정하고, 재시도도 코드가 정한다.
@@ -219,7 +221,7 @@ agy와 토론해 정한 순서
 
 | 순서 | 항목 | 흐름 영향 |
 | --- | --- | --- |
-| 1 | 계측: 검색 지표, MLflow 평가 기록 | 런타임 그대로. `schema` 뒤 뷰 선택 이벤트 추가, `evaluate.py`가 MLflow에 기록(처음 로컬, 팀 공유가 필요하면 서버) |
+| 1 | 계측: 검색 지표, LangSmith 실험 기록(끝, 12-03) | 런타임 그대로. `schema` 뒤 뷰 선택 이벤트(`views`, 화면에는 안 나감), `evaluate.py`가 LangSmith 실험으로 기록 |
 | 2 | P2 의미 검증 | `execute` 뒤·`answer` 앞에 `judge`(LLM) 노드. 미달 1회면 `make_sql`로, 그래도 미달이면 주의 문구를 붙여 답변. 템플릿 미적중 턴만, +2~4초 |
 | 3 | DB 값 enum + 의도 키 | 라우터 출력 형식 변경. 템플릿 비교 조건에 의도 추가 |
 | 3 | 직전 턴 조건 | 라우터 입력에 직전 턴 conditions·views 필드 |
