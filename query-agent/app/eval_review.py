@@ -67,6 +67,10 @@ CASES = [
     ("미국 H100 온디맨드 최저가 사업자는?", cheapest("H100", "US"), False, "맞음"),
     ("H100 스팟 가격 범위 알려줘", spot_range("spot"), False, "맞음"),
     ("지난 30일 동안 H100 온디맨드 가격이 몇 번 바뀌었어?", changes(30), False, "맞음"),
+    ("B200 스팟 사업자별 최저가를 원화로 보여줘",
+     f"SELECT provider_name, min(effective_krw_gpu_hour) AS krw, fx_reference_date FROM offer_latest WHERE {CUR} "
+     "AND model_name = 'B200' AND contract_type = 'spot' AND effective_krw_gpu_hour IS NOT NULL "
+     "GROUP BY provider_name, fx_reference_date ORDER BY 2", False, "맞음(환율 기준일로 묶음)"),
 ]
 CONTEXT_KEYS = ("model", "provider", "country", "contract_type", "commitment_months", "payment_option",
                 "gpu_count", "currency")
