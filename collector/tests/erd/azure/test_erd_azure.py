@@ -226,7 +226,7 @@ class SnapshotTests(AzureDb):
         self.collect()                     # 매일 수집(적용 시작일 포함)이 있어야 원천 확인을 판정한다
         summary = self.backfill()
         self.assertEqual(summary["status"], "success")
-        self.assertEqual(self.downloads, ["2026-01-01", "2026-02-01"])
+        self.assertEqual(sorted(self.downloads), ["2026-01-01", "2026-02-01"])  # 작업 스레드에서 받아 순서는 매번 다를 수 있다
         spot = self.conn.execute(
             """SELECT n.effective_usd_gpu_hour, ob.collected_at, ob.effective_from, e.primary_verified, e.evidence_role
                FROM price_observation ob JOIN price_normalization n USING (observation_id)
@@ -254,7 +254,7 @@ class SnapshotTests(AzureDb):
 
     def test_weekly_picks_more_snapshots(self):
         self.backfill(every="week")
-        self.assertEqual(self.downloads, ["2026-01-01", "2026-01-15", "2026-02-01"])
+        self.assertEqual(sorted(self.downloads), ["2026-01-01", "2026-01-15", "2026-02-01"])  # 받는 순서는 스레드마다 다르다
 
 
 if __name__ == "__main__":
