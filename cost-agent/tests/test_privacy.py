@@ -24,7 +24,7 @@ def test_prompt_contains_no_amounts_or_file_name(doc):
             if abs(value) < 1000:  # No·수량 같은 작은 수는 number_cols 번호와 겹칠 수 있어 금액만 본다
                 continue
             assert f"{int(abs(value)):,}" not in prompt and str(int(abs(value))) not in prompt
-    first = json.loads(prompt.splitlines()[2])
+    first = json.loads(prompt.splitlines()[1])
     assert "number_cols" in first
     assert "#NUM" in prompt and "동력비" in prompt
 
@@ -56,3 +56,36 @@ def test_period_comes_from_original_text_not_llm(tmp_path, doc):
     assert s.ingest(doc("c")).period == Period.MONTH   # "2026년 10월분"
     assert s.ingest(doc("b")).period == Period.MONTH   # "Oct 2026"
     assert s.ingest(doc("a")).period == Period.MONTH   # "2026-10"
+
+
+def test_company_written_with_legal_form_is_masked_everywhere():
+    # bill_i처럼 '주식회사 OO'가 있고, 같은 이름이 다른 줄에 법인 표기 없이 다시 나오는 경우 (결함 BUG-09)
+    from app.models import ExtractedDocument, SheetRow
+    sheet = "한빛데이터_청구서"
+    rows = [SheetRow(ref=f"{sheet}!2", sheet=sheet, row=2, cells=["고객사", "주식회사 한빛데이터", "담당", "kim@hanbit.example"]),
+            SheetRow(ref=f"{sheet}!7", sheet=sheet, row=7, cells=["공간", "케이지 임대 (한빛데이터 전용)", "1,200,000"], numbers={2: 1200000}),
+            SheetRow(ref=f"{sheet}!8", sheet=sheet, row=8, cells=["보안", "관제 서비스 ㈜세이프넷", "300,000"], numbers={2: 300000})]
+    d = ExtractedDocument(file_name="청구서.xlsx", sheets=[sheet], rows=rows)
+    prompt = build_user_prompt(d)
+    for leaked in ("한빛데이터", "세이프넷", "kim@hanbit.example", sheet, "1200000", "1,200,000"):
+        assert leaked not in prompt, leaked
+    assert "고객사" in prompt and "케이지 임대" in prompt   # 회사명이 아닌 말은 남긴다
+    ids = [json.loads(line)["id"] for line in prompt.splitlines()[1:]]
+    assert ids == ["L0", "L1", "L2"]
+
+
+def test_llm_answers_with_line_ids_and_feedback_hides_sheet(doc):
+    from app.models import ExtractedDocument, SheetRow
+    sheet = "한빛데이터_청구서"
+    rows = [SheetRow(ref=f"{sheet}!7", sheet=sheet, row=7, cells=["케이지 임대", "1,200,000"], numbers={1: 1200000})]
+    d = ExtractedDocument(file_name="x.xlsx", sheets=[sheet], rows=rows)
+    seen = []
+
+    def complete(system, user, schema):
+        seen.append(user)
+        return json.dumps({"vendor": None, "currency": "KRW", "default_period": "MONTH", "rows": [
+            {"ref": "L0", "role": "COST", "item_type": "RENT", "amount_col": 1, "included_items": [],
+             "period": None, "confidence": 0.9, "reason": "t"}]})
+    m = LLMMapper(complete).map(d, feedback=f"- {sheet}!7: COST/RENT")
+    assert [r.ref for r in m.rows] == [f"{sheet}!7"]          # 원래 줄로 되돌린다
+    assert sheet not in seen[0] and "- L0: COST/RENT" in seen[0]

@@ -7,12 +7,13 @@ LLM에게는 '각 줄이 어떤 원가 항목인지, 금액이 몇 번째 칸에
 from __future__ import annotations
 
 import json
+import re
 from typing import Callable, Protocol
 
 from pydantic import ValidationError
 
 from ..models import DocumentMapping, ExtractedDocument, ItemType, LineRole, Period
-from ..privacy import mask_cells, sensitive_terms
+from ..privacy import document_terms, mask_cells, mask_text, sensitive_terms
 from ..validation import LOW_CONFIDENCE
 
 MAX_ROWS_FOR_LLM = 250
@@ -186,17 +187,45 @@ def openai_completion(api_key: str, model: str, timeout: float = 60.0, base_url:
     return complete
 
 
+def line_ids(doc: ExtractedDocument) -> dict[str, str]:
+    """LLM에 보내는 줄 id. 시트 이름(회사·사업장·견적번호가 들어갈 수 있음)을 보내지 않으려고 순번(L0, L1…)만 쓴다."""
+    return {r.ref: f"L{i}" for i, r in enumerate(doc.rows)}
+
+
+def masking_terms(doc: ExtractedDocument) -> list[str]:
+    """설정의 가림 단어 + 이 문서에 법인 표기로 나온 회사 이름."""
+    found = document_terms(c for r in doc.rows for c in r.cells)
+    return sorted(set(sensitive_terms()) | set(found), key=len, reverse=True)
+
+
 def build_user_prompt(doc: ExtractedDocument, only_refs: set[str] | None = None, mask: bool = True) -> str:
-    """LLM에 보낼 내용. mask=True면 금액·숫자·식별자를 가리고 파일명을 보내지 않는다."""
-    terms = sensitive_terms() if mask else []
+    """LLM에 보낼 내용. mask=True면 금액·숫자·식별자·회사명을 가리고 파일명·시트 이름을 보내지 않는다."""
+    terms = masking_terms(doc) if mask else []
+    ids = line_ids(doc) if mask else {r.ref: r.ref for r in doc.rows}
     lines = []
     for r in doc.rows[:MAX_ROWS_FOR_LLM]:
         if only_refs is not None and r.ref not in only_refs:
             continue
         cells = mask_cells(r.cells, set(r.numbers), terms) if mask else r.cells
-        lines.append(json.dumps({"id": r.ref, "cells": cells, "number_cols": sorted(r.numbers)}, ensure_ascii=False))
-    head = f"시트: {', '.join(doc.sheets)}" if mask else f"파일: {doc.file_name}\n시트: {', '.join(doc.sheets)}"
-    return head + "\n줄 목록(JSON Lines):\n" + "\n".join(lines)
+        lines.append(json.dumps({"id": ids[r.ref], "cells": cells, "number_cols": sorted(r.numbers)}, ensure_ascii=False))
+    head = "" if mask else f"파일: {doc.file_name}\n시트: {', '.join(doc.sheets)}\n"
+    return head + "줄 목록(JSON Lines):\n" + "\n".join(lines)
+
+
+def mask_feedback(text: str, doc: ExtractedDocument) -> str:
+    """재분류 요청 글에 들어 있는 원래 줄 ref(시트명!행)를 순번 id로 바꾸고 회사명 등을 가린다."""
+    for ref, lid in sorted(line_ids(doc).items(), key=lambda kv: len(kv[0]), reverse=True):
+        text = text.replace(ref, lid)
+    for sheet in sorted(doc.sheets, key=len, reverse=True):
+        text = text.replace(sheet, "[시트]")
+    terms = masking_terms(doc)
+    return "\n".join(mask_text_keep_ids(line, terms) for line in text.split("\n"))
+
+
+def mask_text_keep_ids(line: str, terms: list[str]) -> str:
+    # 순번 id(L12)의 숫자는 남기고 나머지 글자에 같은 가림 규칙을 쓴다
+    parts = re.split(r"(\bL\d+\b)", line)
+    return "".join(p if re.fullmatch(r"L\d+", p) else mask_text(p, terms) for p in parts)
 
 
 class LLMMapper:
@@ -212,7 +241,7 @@ class LLMMapper:
             feedback: str | None = None) -> DocumentMapping:
         prompt = build_user_prompt(doc, only_refs, self.mask)
         if feedback:
-            prompt += "\n\n[이전 분류 검토 결과]\n" + feedback
+            prompt += "\n\n[이전 분류 검토 결과]\n" + (mask_feedback(feedback, doc) if self.mask else feedback)
         try:
             raw = self._complete(SYSTEM_PROMPT, prompt, RESPONSE_SCHEMA)
         except Exception as exc:  # noqa: BLE001 - 인증·네트워크·한도 오류는 규칙 매퍼로 대체한다
@@ -223,12 +252,14 @@ class LLMMapper:
             mapping = DocumentMapping.model_validate(data)
         except (json.JSONDecodeError, ValidationError) as exc:
             raise LLMMappingError(f"LLM 응답 형식 오류: {exc}") from exc
-        known = {r.ref: r for r in doc.rows}
+        # LLM은 순번 id(L0…)로 답한다. 원래 ref로 답해도 받는다
+        known = {r.ref: r for r in doc.rows} | ({lid: r for r, lid in zip(doc.rows, line_ids(doc).values())} if self.mask else {})
         cleaned = []
         for m in mapping.rows:
             row = known.get(m.ref)
             if row is None:
                 continue  # 문서에 없는 줄은 버린다
+            m = m.model_copy(update={"ref": row.ref})
             if m.amount_col is not None and m.amount_col not in row.numbers:
                 # 숫자가 없는 칸을 금액 칸으로 고르면 무효 처리 → 검증 단계에서 확인 요청
                 m = m.model_copy(update={"amount_col": None, "confidence": min(m.confidence, 0.3),

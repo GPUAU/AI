@@ -10,7 +10,7 @@ import json
 
 from ..costsheet import SPEC
 from ..models import ExtractedDocument, SheetRow
-from ..privacy import mask_cells, sensitive_terms
+from ..privacy import document_terms, mask_cells, sensitive_terms
 from .llm import Completion
 
 # 가상의 가린 예시. tests/test_prompts.py가 응답 스키마에 맞는지 검증한다.
@@ -78,7 +78,7 @@ def line_id(i: int) -> str:
 
 
 def build_prompt(doc: ExtractedDocument, rows: list[SheetRow], keys: list[str]) -> str:
-    terms = sensitive_terms()
+    terms = sorted(set(sensitive_terms()) | set(document_terms(c for r in rows for c in r.cells)), key=len, reverse=True)
     fields = [{"key": k, "뜻": SPEC[k].label} for k in keys if k in SPEC]
     lines = [json.dumps({"id": line_id(i), "cells": mask_cells(r.cells, set(r.numbers), terms),
                          "number_cols": sorted(r.numbers)}, ensure_ascii=False) for i, r in enumerate(rows)]

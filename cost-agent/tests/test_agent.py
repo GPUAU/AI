@@ -148,7 +148,10 @@ def test_remap_loop_fixes_total_with_feedback(Agent, tmp_path, doc):
     backend, _ = fake_backend()
     agent = Agent(BillService(LLMMapper(llm), TemplateStore(tmp_path)), backend)
     s = agent.start(doc("b"), Goal())
-    assert len(calls) == 2 and "[이전 분류 검토 결과]" in calls[1] and "Invoice!7: TOTAL" in calls[1]
+    from app.mapping.llm import line_ids
+    lid = line_ids(doc("b"))["Invoice!7"]     # 재분류 요청에도 시트 이름 대신 순번 id만 보낸다
+    assert len(calls) == 2 and "[이전 분류 검토 결과]" in calls[1] and f"{lid}: TOTAL" in calls[1]
+    assert "Invoice!" not in calls[1]
     assert s.remap_tries == 1 and s.draft.reconciliation.matched is True
     assert "재분류 1회" in s.board[0].summary
     assert s.step == Step.ASSUMPTIONS                     # B는 큰 비용 누락이 없어 바로 가정값으로
