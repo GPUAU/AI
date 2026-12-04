@@ -9,12 +9,12 @@ from app.jobs import JobFailed, JobRunner
 from tests.test_agent import fake_backend
 
 
-def _client(tmp_path, ocr="off"):
+def _client(tmp_path):
     from app.config import Settings
     from app.main import create_app
     settings = Settings(openai_api_key=None, openai_model="x", openai_base_url=None, llm_mask=True, mapper="rules",
                         spring_url="http://be", template_dir=str(tmp_path), max_upload_bytes=5 * 1024 * 1024,
-                        agent_engine="workflow", ocr_engine=ocr)
+                        agent_engine="workflow")
     return TestClient(create_app(settings, backend=fake_backend()[0]))
 
 

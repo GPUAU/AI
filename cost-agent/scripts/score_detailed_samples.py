@@ -45,11 +45,11 @@ def find(draft, sheet: str, label: str):
     return None
 
 
-def score(path: Path, key: dict, service: BillService, off_all: bool = False, ocr=None) -> dict:
+def score(path: Path, key: dict, service: BillService, off_all: bool = False) -> dict:
     """청구서 한 장을 읽고 정답표와 비교한다. off_all=True면 에이전트의 청구서 해석을 모두 해제한 결과를 잰다."""
     name = path.name
     is_pdf = path.suffix.lower() == ".pdf"
-    draft = service.ingest(extract(name, path.read_bytes(), ocr=ocr))
+    draft = service.ingest(extract(name, path.read_bytes()))
     interps = getattr(draft, "interpretations", [])
     if off_all and interps:
         draft = service.set_interpretations(draft.id, {i.code for i in interps})

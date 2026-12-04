@@ -32,19 +32,10 @@ def test_rejects_other_types():
         extract("bill.xlsx", b"not a zip")
 
 
-# ---------------------------------------------------------------- PDF (텍스트 우선, 스캔은 로컬 OCR)
+# ---------------------------------------------------------------- PDF (텍스트 PDF만, 스캔 페이지는 거절)
 import pytest  # noqa: E402
 
-from app.ocr import engine_from_settings  # noqa: E402
 from app.parsing import UnsupportedFile  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def ocr_engine():
-    eng = engine_from_settings("rapidocr")
-    if eng is None:
-        pytest.skip("rapidocr 미설치")
-    return eng
 
 
 def test_text_pdf_extracts_like_xlsx(pdf_samples):
@@ -55,19 +46,15 @@ def test_text_pdf_extracts_like_xlsx(pdf_samples):
     assert 105_000_000 in first.numbers.values() and d.page_of[first.ref] == 1
 
 
-def test_scanned_pdf_without_engine_is_refused(pdf_samples):
-    with pytest.raises(UnsupportedFile, match="OCR이 필요해요"):
-        extract("s.pdf", pdf_samples["bill_r1_kr_metered_krw.xlsx"]["scan"].read_bytes(), ocr=None)
+def test_scanned_pdf_is_refused(pdf_samples):
+    with pytest.raises(UnsupportedFile, match="스캔된"):
+        extract("s.pdf", pdf_samples["bill_r1_kr_metered_krw.xlsx"]["scan"].read_bytes())
 
 
-def test_scanned_pdf_with_engine(pdf_samples, ocr_engine):
-    d = extract("s.pdf", pdf_samples["bill_r1_kr_metered_krw.xlsx"]["scan"].read_bytes(), ocr=ocr_engine)
-    assert d.source_kind == "pdf-ocr" and any("상면료" in r.label for r in d.rows)
-
-
-def test_mixed_pdf_kind(mixed_pdf, ocr_engine):
-    d = extract("m.pdf", mixed_pdf.read_bytes(), ocr=ocr_engine)
-    assert d.source_kind == "pdf-mixed" and set(d.page_of.values()) == {1, 2}
+def test_mixed_pdf_with_scanned_page_is_refused(mixed_pdf):
+    # 텍스트 쪽만 읽고 스캔 쪽을 조용히 빼면 원가가 빠진다 → 문서 전체를 거절한다
+    with pytest.raises(UnsupportedFile, match="스캔된"):
+        extract("m.pdf", mixed_pdf.read_bytes())
 
 
 def test_encrypted_pdf_is_refused(tmp_path):

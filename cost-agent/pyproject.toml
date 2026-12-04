@@ -18,7 +18,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "reportlab>=4"]  # reportlab: 샘플 PDF 생성
-ocr = ["rapidocr>=3", "onnxruntime>=1.18"]  # 스캔 PDF를 서버 안에서 읽는 OCR (Apache-2.0)
 sqlite = ["langgraph-checkpoint-sqlite>=3"]  # CHECKPOINT_DB로 세션을 SQLite에 저장할 때
 
 [tool.pytest.ini_options]

@@ -1,4 +1,4 @@
-"""PDF 페이지의 단어(글자와 위치)를 줄·칸으로 묶는다. 텍스트 페이지(pdfplumber)와 OCR 페이지가 같은 함수를 쓴다.
+"""PDF 텍스트 페이지(pdfplumber)의 단어(글자와 위치)를 줄·칸으로 묶는다.
 
 - 같은 높이(세로 중심이 가까움)의 단어는 한 줄
 - 한 줄 안에서 가로 간격이 크면 새 칸
@@ -24,7 +24,6 @@ class Word:
     x1: float
     top: float
     bottom: float
-    conf: float = 1.0  # OCR 신뢰도 (텍스트 페이지는 1.0)
 
 
 def is_text_page(text: str) -> bool:

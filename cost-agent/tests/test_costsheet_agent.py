@@ -136,7 +136,7 @@ def test_api_accepts_multiple_files(tmp_path, dept_docs):
     from tests.conftest import DEPTS
     settings = Settings(openai_api_key=None, openai_model="x", openai_base_url=None, llm_mask=True, mapper="rules",
                         spring_url="http://be", template_dir=str(tmp_path), max_upload_bytes=5 * 1024 * 1024,
-                        agent_engine="workflow", ocr_engine="off")
+                        agent_engine="workflow")
     client = TestClient(create_app(settings, backend=fake_backend()[0]))
     files = [("files", (p.name, p.read_bytes(), "application/pdf")) for p in sorted(DEPTS.glob("*.pdf"))]
     r = client.post("/v1/agent/sessions", files=files, data={"terms": "3,5"})

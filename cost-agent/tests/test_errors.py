@@ -13,7 +13,7 @@ from tests.test_agent import fake_backend
 def _client(tmp_path, **kw) -> TestClient:
     s = Settings(openai_api_key=None, openai_model="x", openai_base_url=None, llm_mask=True, mapper="rules",
                  spring_url="http://be", template_dir=str(tmp_path), max_upload_bytes=kw.pop("max_upload_bytes", 1024 * 1024),
-                 agent_engine="workflow", ocr_engine="off", **kw)
+                 agent_engine="workflow", **kw)
     return TestClient(create_app(s, backend=fake_backend()[0]), raise_server_exceptions=False)
 
 

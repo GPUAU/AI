@@ -70,16 +70,15 @@ spec:
             # MVP: 확정 템플릿은 Pod 재시작 시 사라진다. 유지하려면 PVC 또는 DB로 옮긴다.
             - name: templates
               mountPath: /data/templates
-          # 스캔 PDF OCR(로컬 측정, CPU 0.5 제한): 청구서 1개 최대 611Mi·183초, 부서 문서 8개 853Mi·543초.
-          # 512Mi에서는 스캔 청구서 1개로 OOMKilled(137)가 재현됐다 → 메모리 1.5Gi, CPU 2코어.
-          # 이 설정으로 다시 잼: 청구서 1개 23초·513Mi, 부서 문서 8개 70초·741Mi, 스캔 20개 203초·771Mi (재시작 0, /health 최대 0.63초).
+          # 스캔 PDF OCR은 범위에서 뺐다(텍스트 PDF·XLSX·CSV만 받음). 512Mi에서 부서 문서 여러 개를 한 번에 올리면
+          # OOMKilled(137)가 났던 기록이 있어 메모리 여유는 그대로 둔다.
           resources:
             requests:
               cpu: 500m
               memory: 768Mi
             limits:
               # 무중단 롤링 배포가 팀 할당 안에 들어가는 최대값 (위 strategy 주석). 1코어면 2.5 + 1 × 2 = 4.5로 막혔다 (#119).
-              # 스캔 부서 문서 8개(쪽마다 OCR) 측정: 1코어 188초, 0.7코어 264초 (+40%). 시작이 백그라운드 작업이라 시간 제한에 걸리지 않음.
+              # 세션 시작(문서 읽기·LLM 매핑)은 백그라운드 작업이라 프록시 시간 제한에 걸리지 않는다.
               cpu: 700m
               memory: 1536Mi
           readinessProbe:
@@ -88,7 +87,7 @@ spec:
               port: 8000
             periodSeconds: 10
             timeoutSeconds: 5
-          # OCR로 CPU가 바쁠 때 /health가 1초(기본 timeout)를 넘겨 재시작되던 것을 막는다: 5초 × 6회 = 2분까지 기다린다.
+          # 문서 처리로 CPU가 바쁠 때 /health가 1초(기본 timeout)를 넘겨 재시작되지 않게: 5초 × 6회 = 2분까지 기다린다.
           livenessProbe:
             httpGet:
               path: /health

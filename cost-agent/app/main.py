@@ -79,15 +79,7 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
     def svc() -> BillService:
         return service
 
-    ocr_holder: dict = {}
-    jobs = JobRunner(workers=1)  # OCR은 CPU를 다 쓰므로 한 번에 하나씩
-
-    def get_ocr():
-        """스캔 PDF용 로컬 OCR 엔진. 모델을 읽는 데 시간이 들어 처음 쓸 때 만든다."""
-        if "engine" not in ocr_holder:
-            from .ocr import engine_from_settings
-            ocr_holder["engine"] = engine_from_settings(settings.ocr_engine)
-        return ocr_holder["engine"]
+    jobs = JobRunner(workers=1)  # 문서 읽기·에이전트 시작은 한 번에 하나씩
 
     @app.get("/health")
     def health():
@@ -102,8 +94,7 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
         if len(data) > settings.max_upload_bytes:
             raise AppException(ErrorCode.FILE_TOO_LARGE, name=name, mb=mb(settings.max_upload_bytes))
         try:
-            doc = await run_in_threadpool(extract, name, data, ocr=get_ocr() if name.lower().endswith(".pdf") else None,
-                                          ocr_min_conf=settings.ocr_min_conf)
+            doc = await run_in_threadpool(extract, name, data)
         except UnsupportedFile as exc:
             raise AppException(ErrorCode.UNSUPPORTED_FILE, reason=str(exc)) from exc
         return s.ingest(doc)
@@ -149,7 +140,7 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
 
     # ------------------------------------------------------------ 원가 에이전트 (대화형)
     async def read_uploads(file, files, terms) -> tuple[list[tuple[str, bytes]], list[int]]:
-        """파일 수·크기·계약 기간을 먼저 확인한다 (느린 PDF·OCR 읽기 전에 바로 알려 주게)."""
+        """파일 수·크기·계약 기간을 먼저 확인한다 (문서를 읽기 전에 바로 알려 주게)."""
         uploads = [*(files or []), *([file] if file else [])]
         if not uploads:
             raise AppException(ErrorCode.FILE_REQUIRED)
@@ -172,7 +163,7 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
         return blobs, years
 
     def start_session(blobs, years, model_id, gpu_count, job: Job | None = None) -> AgentSession:
-        """문서를 읽고(PDF는 OCR) 에이전트를 시작한다. job이 있으면 파일·쪽 진행률을 남긴다. (작업 스레드에서 부른다)"""
+        """문서를 읽고 에이전트를 시작한다. job이 있으면 파일·쪽 진행률을 남긴다. (작업 스레드에서 부른다)"""
         docs = []
         for i, (name, data) in enumerate(blobs):
             if job is not None:
@@ -182,8 +173,7 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
                 if job is not None:
                     job.page, job.pages = page, pages
             try:
-                docs.append(extract(name, data, ocr=get_ocr() if name.lower().endswith(".pdf") else None,
-                                    ocr_min_conf=settings.ocr_min_conf, progress=progress))
+                docs.append(extract(name, data, progress=progress))
             except UnsupportedFile as exc:
                 raise AppException(ErrorCode.UNSUPPORTED_FILE, reason=f"'{name}': {exc}") from exc
             except Exception as exc:  # noqa: BLE001 - 깨진 파일 등: 내부 오류 내용은 감추고 어느 파일인지만 알린다
@@ -202,7 +192,7 @@ def create_app(settings: Settings | None = None, service: BillService | None = N
     @app.post("/v1/agent/sessions", response_model=AgentSession)
     async def agent_start(file: UploadFile | None = File(None), files: list[UploadFile] | None = File(None),
                           model_id: str | None = Form(None), gpu_count: int | None = Form(None), terms: str = Form("3,5")):
-        """청구서 하나(file) 또는 부서 문서 여러 개(files). 응답이 올 때까지 기다린다 (스캔 PDF가 많으면 /v1/agent/jobs)."""
+        """청구서 하나(file) 또는 부서 문서 여러 개(files). 응답이 올 때까지 기다린다 (문서가 많으면 /v1/agent/jobs)."""
         blobs, years = await read_uploads(file, files, terms)
         return await run_in_threadpool(start_session, blobs, years, model_id, gpu_count)
 
