@@ -7,7 +7,8 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-.venv/
+# 끝에 / 를 붙이지 않는다: 디렉터리뿐 아니라 심볼릭 링크(.venv -> ...)도 무시
+.venv
 venv/
 .pytest_cache/
 .ruff_cache/

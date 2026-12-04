@@ -36,6 +36,8 @@ docker compose ps        # db 상태가 healthy인지 확인
 - 중지: `docker compose down` (데이터 유지) / 초기화: `docker compose down -v` (데이터 삭제)
 - query-agent는 같은 컨테이너에 RDS 덤프를 `gpu_erd_rds_YYYYMMDD` DB로 받아 쓴다([query-agent README](query-agent/README.md) "로컬 테스트 DB").
 
+FE·BE까지 한 번에 띄우려면 FE 저장소의 [`local/README.md`](https://github.com/GPUAU/FE/blob/main/local/README.md)를 따른다(이 DB 정의를 그대로 쓴다).
+
 ### 2. 컴포넌트별 실행
 
 각 폴더의 README를 따른다.
